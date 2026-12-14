@@ -1,4 +1,4 @@
-import { buildAuthHeaders } from '@/services/api';
+import { authenticatedFetch } from '@/services/api';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
 
@@ -35,11 +35,11 @@ export async function getElderProfileByUserId(
 
   const url = `${API_BASE_URL}/elder-profile/agent?${query.toString()}`;
 
-  const response = await fetch(url, {
+  const response = await authenticatedFetch(url, {
     method: 'GET',
-    headers: await buildAuthHeaders({
+    headers: {
       Accept: 'application/json',
-    }),
+    },
   });
 
   if (response.status === 404) {
@@ -79,14 +79,17 @@ export async function updateAgentProfile(
     throw new Error('elder_user_id가 비어 있습니다.');
   }
 
-  const response = await fetch(`${API_BASE_URL}/elder-profile/agent`, {
-    method: 'PATCH',
-    headers: await buildAuthHeaders({
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    }),
-    body: JSON.stringify(cleanedRequest),
-  });
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/elder-profile/agent`,
+    {
+      method: 'PATCH',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(cleanedRequest),
+    }
+  );
 
   if (!response.ok) {
     const text = await response.text();

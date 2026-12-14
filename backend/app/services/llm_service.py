@@ -1,10 +1,14 @@
+import hashlib
 import logging
 import re
 from time import perf_counter
 from uuid import uuid4
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import has_consent
+from app.services.agent_session_service import private_session_key
 from app.core.config import settings
 from app.schemas.agent import AgentPlan, AgentSessionState, AgentSlots
 from app.schemas.chat import (
@@ -65,6 +69,9 @@ def build_chat_response(payload: ChatMessageRequest, db: Session) -> ChatMessage
     agent_plan = _build_effective_agent_plan(
         db=db,
         session_id=session_id,
+        client_message_id=payload.client_message_id,
+        proposal_id=payload.proposal_id,
+        proposal_version=payload.proposal_version,
         text=payload.text,
         mode=payload.mode,
         elder_user_id=payload.elder_user_id,
@@ -122,6 +129,8 @@ def build_chat_response(payload: ChatMessageRequest, db: Session) -> ChatMessage
         awaiting_confirmation=agent_plan.awaiting_confirmation,
         missing_slots=agent_plan.missing_slots,
         executed_action=agent_plan.executed_action,
+        proposal_id=agent_plan.proposal_id,
+        proposal_version=agent_plan.proposal_version,
         places=places,
         sources=sources,
         llm_latency_ms=llm_latency_ms,
@@ -143,11 +152,17 @@ def build_speech_response(
     session_id = payload.session_id or payload.client_message_id or f"session-{uuid4().hex[:12]}"
 
     stt_started_at = perf_counter()
-    transcript = _build_transcript(
-        audio_filename=audio_filename,
-        audio_bytes=audio_bytes,
-        audio_content_type=audio_content_type,
-    )
+    source_fingerprint = hashlib.sha256(audio_bytes).hexdigest() if audio_bytes else None
+    transcript = None
+    if settings.LANGGRAPH_SCHEDULE_ENABLED and source_fingerprint and payload.client_message_id:
+        from app.services.schedule_graph_service import saved_schedule_transcript
+        transcript = saved_schedule_transcript(db, payload, session_id, source_fingerprint)
+    if transcript is None:
+        transcript = _build_transcript(
+            audio_filename=audio_filename,
+            audio_bytes=audio_bytes,
+            audio_content_type=audio_content_type,
+        )
     recent_messages = _load_recent_messages(
         db=db,
         elder_user_id=payload.elder_user_id,
@@ -167,6 +182,9 @@ def build_speech_response(
     llm_provider = _get_effective_llm_provider()
     stt_provider = _get_effective_stt_provider()
 
+    # A guardian's recording must never become the elder's health signal.
+    analyze_voice = (payload.requester_role == "parent" and payload.elder_user_id
+                     and has_consent(db, payload.elder_user_id, "voice_health"))
     if stt_confidence < 0.75:
         total_latency_ms = _elapsed_ms(started_at)
         logger.info(
@@ -187,16 +205,17 @@ def build_speech_response(
             senior_user_id=payload.elder_user_id,
             requester_role=payload.requester_role,
         )
-        _enqueue_wav_inference(
-            background_tasks=background_tasks,
-            elder_user_id=payload.elder_user_id,
-            transcript=transcript,
-            audio_bytes=audio_bytes,
-            audio_filename=audio_filename,
-            audio_duration_ms=payload.audio_duration_ms,
-            audio_format=payload.audio_format,
-            session_id=session_id,
-        )
+        if analyze_voice:
+            _enqueue_wav_inference(
+                background_tasks=background_tasks,
+                elder_user_id=payload.elder_user_id,
+                transcript=transcript,
+                audio_bytes=audio_bytes,
+                audio_filename=audio_filename,
+                audio_duration_ms=payload.audio_duration_ms,
+                audio_format=payload.audio_format,
+                session_id=session_id,
+            )
         return ChatSpeechResponse(
             transcript=transcript,
             stt_confidence=stt_confidence,
@@ -220,7 +239,11 @@ def build_speech_response(
     agent_plan = _build_effective_agent_plan(
         db=db,
         session_id=session_id,
+        client_message_id=payload.client_message_id,
+        proposal_id=payload.proposal_id,
+        proposal_version=payload.proposal_version,
         text=transcript,
+        source_fingerprint=source_fingerprint,
         mode=payload.mode,
         elder_user_id=payload.elder_user_id,
         requester_role=payload.requester_role,
@@ -267,16 +290,17 @@ def build_speech_response(
     )
 
     # WAV 추론을 BackgroundTask로 등록 (STT/챗봇 응답 지연 없음)
-    _enqueue_wav_inference(
-        background_tasks=background_tasks,
-        elder_user_id=payload.elder_user_id,
-        transcript=transcript,
-        audio_bytes=audio_bytes,
-        audio_filename=audio_filename,
-        audio_duration_ms=payload.audio_duration_ms,
-        audio_format=payload.audio_format,
-        session_id=session_id,
-    )
+    if analyze_voice:
+        _enqueue_wav_inference(
+            background_tasks=background_tasks,
+            elder_user_id=payload.elder_user_id,
+            transcript=transcript,
+            audio_bytes=audio_bytes,
+            audio_filename=audio_filename,
+            audio_duration_ms=payload.audio_duration_ms,
+            audio_format=payload.audio_format,
+            session_id=session_id,
+        )
 
     return ChatSpeechResponse(
         transcript=transcript,
@@ -293,6 +317,8 @@ def build_speech_response(
         awaiting_confirmation=agent_plan.awaiting_confirmation,
         missing_slots=agent_plan.missing_slots,
         executed_action=agent_plan.executed_action,
+        proposal_id=agent_plan.proposal_id,
+        proposal_version=agent_plan.proposal_version,
         places=places,
         sources=sources,
         stt_latency_ms=stt_latency_ms,
@@ -400,6 +426,8 @@ def _generate_llm_answer(
 
 
 def _validate_requester_context(payload, db: Session) -> None:
+    _validate_elder_user_id(getattr(payload, "elder_user_id", None), db)
+
     if getattr(payload, "requester_role", "parent") != "guardian":
         return
 
@@ -409,6 +437,25 @@ def _validate_requester_context(payload, db: Session) -> None:
         raise ValueError("보호자 질문에는 연동된 부모님 정보가 필요합니다.")
 
     validate_guardian_access(db, elder_user_id=elder_user_id, link_code=link_code)
+
+
+def _validate_elder_user_id(elder_user_id: str | None, db: Session) -> None:
+    if not elder_user_id:
+        return
+
+    row = db.execute(
+        text(
+            """
+            SELECT role
+            FROM users
+            WHERE id = :elder_user_id
+            """
+        ),
+        {"elder_user_id": elder_user_id},
+    ).mappings().first()
+
+    if not row or row["role"] != "elder":
+        raise ValueError("대상자 정보를 찾지 못했습니다. 다시 로그인한 뒤 시도해 주세요.")
 
 
 def _resolve_elder_profile_context(payload, db: Session) -> str | None:
@@ -464,21 +511,48 @@ def _build_transcript(
                 filename=audio_filename or "audio.m4a",
                 content_type=audio_content_type,
             )
-        except CareMateWhisperServiceError:
-            logger.exception("CareMate Whisper transcription failed")
+        except CareMateWhisperServiceError as exc:
+            logger.warning("CareMate Whisper transcription failed; falling back to OpenAI STT: %s", exc)
+            openai_transcript = _try_openai_transcription(
+                audio_filename=audio_filename,
+                audio_bytes=audio_bytes,
+                audio_content_type=audio_content_type,
+            )
+            if openai_transcript:
+                return openai_transcript
             return _build_placeholder_transcript(audio_filename)
 
     if stt_provider == "openai" and audio_bytes:
-        try:
-            return transcribe_audio(
-                file_bytes=audio_bytes,
-                filename=audio_filename or "audio.m4a",
-                content_type=audio_content_type,
+        return (
+            _try_openai_transcription(
+                audio_filename=audio_filename,
+                audio_bytes=audio_bytes,
+                audio_content_type=audio_content_type,
             )
-        except OpenAIAudioServiceError:
-            return _build_placeholder_transcript(audio_filename)
+            or _build_placeholder_transcript(audio_filename)
+        )
 
     return _build_placeholder_transcript(audio_filename)
+
+
+def _try_openai_transcription(
+    *,
+    audio_filename: str | None,
+    audio_bytes: bytes | None,
+    audio_content_type: str | None,
+) -> str | None:
+    if not audio_bytes or not settings.openai_api_key:
+        return None
+
+    try:
+        return transcribe_audio(
+            file_bytes=audio_bytes,
+            filename=audio_filename or "audio.m4a",
+            content_type=audio_content_type,
+        )
+    except OpenAIAudioServiceError:
+        logger.exception("OpenAI transcription failed")
+        return None
 
 
 def _build_placeholder_transcript(audio_filename: str | None) -> str:
@@ -539,9 +613,33 @@ def _build_effective_agent_plan(
     link_code: str | None = None,
     recent_messages: list[dict[str, str]] | None = None,
     elder_profile_context: str | None = None,
+    client_message_id: str | None = None,
+    proposal_id: str | None = None,
+    proposal_version: int | None = None,
+    source_fingerprint: str | None = None,
 ) -> AgentPlan:
+    graph_session_id = session_id
+    session_id = private_session_key(elder_user_id, requester_role, link_code, session_id)
     active_session = get_session(db, session_id)
     normalized = text.strip()
+
+    if settings.LANGGRAPH_SCHEDULE_ENABLED and not active_session:
+        from app.services.schedule_graph_service import handle_schedule_graph
+
+        graph_plan = handle_schedule_graph(
+            db, session_id=graph_session_id, text_value=normalized, mode=mode,
+            elder_user_id=elder_user_id, requester_role=requester_role, link_code=link_code,
+            request_id=client_message_id, proposal_id=proposal_id, proposal_version=proposal_version,
+            source_fingerprint=source_fingerprint,
+            make_plan=lambda: build_agent_plan(
+                normalized, mode, requester_role=requester_role,
+                recent_messages=recent_messages, elder_profile_context=elder_profile_context,
+            ),
+        )
+        if graph_plan is not None:
+            if graph_plan.action != "create_schedule":
+                _persist_agent_plan_session(db, session_id, mode, graph_plan)
+            return graph_plan
 
     if active_session:
         if active_session.awaiting_confirmation:
@@ -1013,6 +1111,10 @@ def _run_wav_inference_task(
         from app.services.wav_inference_service import run_wav_inference, run_text_inference
         from app.services.voice_utterance_service import save_utterance_and_analysis
 
+        from app.core.database import SessionLocal
+        with SessionLocal() as db:
+            if not has_consent(db, elder_user_id, "voice_health"):
+                return
         waveform = load_waveform_from_bytes(audio_bytes, filename=audio_filename)
         wav_result = run_wav_inference(waveform)
         text_result = run_text_inference(transcript or "") if transcript else None

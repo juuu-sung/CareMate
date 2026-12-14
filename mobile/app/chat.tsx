@@ -33,9 +33,11 @@ import {
   getPlaceStatus,
   sendChatMessage,
   sendChatSpeech,
+  retryPendingChatTurn,
   TtsVoiceId,
 } from '@/services/chat';
 import { loadAuthSession } from '@/services/authSession';
+import { getSavedChat } from '@/services/chatConversation';
 import { getCoordinatesForTextTurn, getCoordinatesForVoiceTurn } from '@/services/locationService';
 import { getCurrentMode, updateCurrentMode } from '@/services/modes';
 import { CareMode, GuardianOptions } from '@/types/care';
@@ -126,7 +128,7 @@ export default function ChatPage() {
       : 'parent';
 
   const initialSubjectName = String(params.parentName || '부모님');
-  const initialLinkCode = String(params.linkCode || params.link_code || '');
+  const initialLinkCode = '';
 
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const recorderState = useAudioRecorderState(recorder);
@@ -147,6 +149,7 @@ export default function ChatPage() {
   const [checkingPlaceKey, setCheckingPlaceKey] = useState<string | null>(null);
   const [ttsMessageId, setTtsMessageId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [hasPendingChat, setHasPendingChat] = useState(false);
 
   const [isLoadingMode, setIsLoadingMode] = useState(true);
   const [isChangingMode, setIsChangingMode] = useState(false);
@@ -168,9 +171,7 @@ export default function ChatPage() {
   const [subjectName, setSubjectName] = useState(initialSubjectName);
   const [linkCode, setLinkCode] = useState(initialLinkCode);
 
-  const [elderUserId, setElderUserId] = useState(
-    String(params.elderUserId || params.elder_user_id || params.parentId || '')
-  );
+  const [elderUserId, setElderUserId] = useState('');
 
   const [messages, setMessages] = useState<ChatBubble[]>(() =>
     isVoiceMode
@@ -191,6 +192,55 @@ export default function ChatPage() {
   );
 
   const isGuardianRequester = requesterRole === 'guardian';
+
+  const refreshPendingChat = useCallback(async () => {
+    if (!elderUserId) return;
+    const saved = await getSavedChat({ elderUserId, requesterRole, linkCode: isGuardianRequester ? linkCode : undefined });
+    setHasPendingChat(saved.hasPending);
+  }, [elderUserId, requesterRole, isGuardianRequester, linkCode]);
+
+  useEffect(() => {
+    if (isLoadingElderUserId || !elderUserId) return;
+    let mounted = true;
+    void getSavedChat({ elderUserId, requesterRole, linkCode: isGuardianRequester ? linkCode : undefined })
+      .then((saved) => {
+        if (!mounted) return;
+        setSessionId(saved.sessionId);
+        setHasPendingChat(saved.hasPending);
+        const response = saved.response;
+        if (isVoiceMode && response?.clarification_question && response.confirmation_needed) {
+          setMessages((previous) => [...previous.filter((message) => message.id !== 'restored-question'), {
+            id: 'restored-question', role: 'system', text: response.clarification_question!,
+          }]);
+          setVoiceUiState(response.awaiting_confirmation ? 'awaiting_confirmation' : 'needs_clarification');
+          setShowQuickConfirmation(Boolean(response.awaiting_confirmation));
+        }
+      })
+      .catch((restoreError) => { if (mounted) setError(String(restoreError)); });
+    return () => { mounted = false; };
+  }, [isLoadingElderUserId, elderUserId, requesterRole, isGuardianRequester, linkCode, isVoiceMode]);
+
+  const handleRetryPendingChat = async () => {
+    if (isSending || isUploadingVoice) return;
+    setIsSending(true);
+    setError(null);
+    try {
+      const response = await retryPendingChatTurn({ elderUserId, requesterRole, linkCode: isGuardianRequester ? linkCode : undefined });
+      if (response) {
+        setSessionId(response.session_id ?? null);
+        const message: ChatBubble = { id: `recovered-${Date.now()}`, role: 'assistant',
+          text: response.clarification_question || response.answer };
+        setMessages((previous) => [...previous, message]);
+        applyVoiceResponseState(response);
+        if (isVoiceMode) await playTtsForMessage(message.id, message.text);
+      }
+    } catch (retryError) {
+      setError(retryError instanceof Error ? retryError.message : '이전 요청을 확인하지 못했어요.');
+    } finally {
+      setIsSending(false);
+      void refreshPendingChat().catch(() => {});
+    }
+  };
 
   const scrollToBottom = useCallback((animated = true) => {
     requestAnimationFrame(() => {
@@ -260,34 +310,6 @@ export default function ChatPage() {
   );
 
   useEffect(() => {
-    const paramElderUserId = String(
-      params.elderUserId || params.elder_user_id || params.parentId || ''
-    );
-
-    const paramRequesterRole: ChatRequesterRole =
-      String(params.requesterRole || params.requester_role || '') === 'guardian'
-        ? 'guardian'
-        : 'parent';
-
-    const paramSubjectName = String(params.parentName || '');
-    const paramLinkCode = String(params.linkCode || params.link_code || '');
-
-    if (paramElderUserId) {
-      setElderUserId(paramElderUserId);
-      setRequesterRole(paramRequesterRole);
-
-      if (paramSubjectName) {
-        setSubjectName(paramSubjectName);
-      }
-
-      if (paramLinkCode) {
-        setLinkCode(paramLinkCode);
-      }
-
-      setIsLoadingElderUserId(false);
-      return;
-    }
-
     let cancelled = false;
 
     const restoreParentSession = async () => {
@@ -323,16 +345,7 @@ export default function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [
-    params.elderUserId,
-    params.elder_user_id,
-    params.linkCode,
-    params.link_code,
-    params.parentId,
-    params.parentName,
-    params.requesterRole,
-    params.requester_role,
-  ]);
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -657,7 +670,7 @@ export default function ChatPage() {
       const transcriptBubble: ChatBubble = {
         id: `voice-transcript-${Date.now()}`,
         role: 'user',
-        text: response.transcript,
+        text: formatTranscriptText(response.transcript),
         meta: `음성 전사 · confidence ${response.stt_confidence.toFixed(2)}`,
       };
 
@@ -696,6 +709,7 @@ export default function ChatPage() {
       setVoiceUiState('idle');
     } finally {
       setIsUploadingVoice(false);
+      void refreshPendingChat().catch(() => {});
     }
   };
 
@@ -763,6 +777,7 @@ export default function ChatPage() {
         session_id: sessionId ?? undefined,
         elder_user_id: elderUserId,
         requester_role: requesterRole,
+        link_code: isGuardianRequester ? linkCode : undefined,
         ...(coordinates ?? {}),
       });
 
@@ -801,6 +816,7 @@ export default function ChatPage() {
       }
     } finally {
       setIsSending(false);
+      void refreshPendingChat().catch(() => {});
     }
   };
 
@@ -1484,6 +1500,13 @@ export default function ChatPage() {
 
         {error ? <Text style={styles.errorText}>{error}</Text> : null}
 
+        {hasPendingChat ? (
+          <TouchableOpacity style={styles.backButton} onPress={() => void handleRetryPendingChat()}
+            disabled={isSending || isUploadingVoice}>
+            <Text style={styles.backButtonText}>이전 요청 다시 확인</Text>
+          </TouchableOpacity>
+        ) : null}
+
         <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
           <Text style={styles.backButtonText}>이전으로</Text>
         </TouchableOpacity>
@@ -2126,6 +2149,18 @@ function formatResponseMeta(response: {
   awaiting_confirmation?: boolean;
 }) {
   return formatIntentLabel(response.intent, response.mode);
+}
+
+function formatTranscriptText(transcript: string) {
+  if (isPlaceholderTranscript(transcript)) {
+    return '음성을 인식하지 못했어요.';
+  }
+
+  return transcript;
+}
+
+function isPlaceholderTranscript(transcript: string) {
+  return transcript.trim().startsWith('음성 전사 대기 중입니다.');
 }
 
 function formatIntentLabel(intent: string, mode: CareMode) {

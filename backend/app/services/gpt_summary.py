@@ -28,7 +28,36 @@ def encode_image_to_base64(image_path: str) -> str:
 # =========================
 # MIME 타입 자동 처리
 # =========================
+def get_mime_type_from_signature(image_path: str) -> str:
+    with open(image_path, "rb") as image_file:
+        header = image_file.read(32)
+
+    if header.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
+        return "image/webp"
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(header) >= 12 and header[4:8] == b"ftyp" and header[8:12] in {
+        b"heic",
+        b"heix",
+        b"hevc",
+        b"hevx",
+        b"mif1",
+        b"msf1",
+    }:
+        return "image/heic"
+
+    return ""
+
+
 def get_mime_type(image_path: str) -> str:
+    signature_type = get_mime_type_from_signature(image_path)
+    if signature_type:
+        return signature_type
+
     ext = Path(image_path).suffix.lower()
 
     if ext == ".png":
@@ -37,8 +66,10 @@ def get_mime_type(image_path: str) -> str:
         return "image/jpeg"
     if ext == ".webp":
         return "image/webp"
+    if ext == ".gif":
+        return "image/gif"
 
-    return "image/jpeg"
+    return ""
 
 
 # =========================
@@ -135,6 +166,13 @@ def build_medical_prompt(document_type: str) -> str:
 
 이 이미지는 처방전 또는 약 봉투다.
 반드시 복용 중인 약 정보만 추출한다.
+
+OCR 우선 규칙:
+1. 먼저 약 봉투의 각 칸 상단 또는 처방 표에 적힌 약 제품명 후보를 모두 읽는다.
+2. 한글/영문/숫자와 mg, g, ml, 정, 캡슐, 시럽 등이 함께 있는 문자열은 약 이름 후보로 본다.
+3. 약 이름이 일부라도 선명하게 보이면 "확인 불가" 대신 보이는 텍스트를 그대로 작성한다.
+4. 환자명, 병원명, 의사명, 약사명, 날짜, 복용완료일은 약 이름으로 쓰지 않는다.
+5. 상단 또는 표에 보이는 "1일 N회", "N일분", "식전/식후"는 약별 값이 없을 때 공통 복약 정보로 적용한다.
 
 중요 규칙:
 1. [복용 중인 약]에는 "약 이름만" 작성
@@ -259,8 +297,15 @@ def summarize_medical_image(image_path: str, document_type: str) -> str:
     ]:
         return "지원하지 않는 문서 종류입니다."
 
-    base64_image = encode_image_to_base64(image_path)
     mime_type = get_mime_type(image_path)
+    supported_mime_types = {"image/jpeg", "image/png", "image/webp", "image/gif"}
+    if mime_type not in supported_mime_types:
+        return (
+            "요약 실패: 지원하지 않는 이미지 형식입니다. "
+            "JPEG, PNG, WebP 사진으로 다시 올려주세요."
+        )
+
+    base64_image = encode_image_to_base64(image_path)
     prompt = build_medical_prompt(document_type)
 
     try:

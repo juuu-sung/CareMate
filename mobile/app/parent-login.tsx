@@ -65,21 +65,17 @@ export default function ParentLoginPage() {
         ...(linkCode.trim() ? { link_code: linkCode.trim().toUpperCase() } : {}),
       });
 
-      try {
-        await saveAuthSession(
-          buildParentAuthSession({
-            parentId: result.parent_id,
-            elderUserId: result.parent_id,
-            parentName: result.parent_name,
-            accessToken: result.access_token,
-            expiresAt: result.expires_at,
-            linkCode: result.link_code,
-            guardianPhone: result.guardian_phone,
-          })
-        );
-      } catch (sessionError) {
-        console.log('부모님 로그인 세션 저장 오류:', sessionError);
-      }
+      await saveAuthSession(
+        buildParentAuthSession({
+          parentId: result.parent_id,
+          elderUserId: result.parent_id,
+          parentName: result.parent_name,
+          accessToken: result.access_token,
+          expiresAt: result.expires_at,
+          linkCode: result.link_code,
+          guardianPhone: result.guardian_phone,
+        })
+      );
 
       router.replace({
         pathname: '/home',

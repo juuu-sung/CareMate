@@ -1,3 +1,4 @@
+import { allowsLocation } from "@/services/privacy";
 import * as Location from "expo-location";
 
 export type ChatCoordinates = {
@@ -40,6 +41,10 @@ async function getBestEffortCoordinates({
   allowPermissionPrompt: boolean;
   preferFreshLocation: boolean;
 }): Promise<ChatCoordinates | null> {
+  if (!(await allowsLocation())) {
+    cachedCoordinates = null;
+    return null;
+  }
   const fromCache = getFreshCachedCoordinates();
   if (fromCache) {
     return fromCache;

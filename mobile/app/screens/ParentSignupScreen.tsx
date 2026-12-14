@@ -1,3 +1,4 @@
+import { POLICY_VERSION } from '@/services/privacy';
 import React, { useState } from 'react';
 import {
   SafeAreaView,
@@ -106,6 +107,8 @@ export default function ParentSignupScreen() {
         address: address.trim(),
         phone: phone.trim(),
         password,
+        account_consent: agreed,
+        policy_version: POLICY_VERSION,
       });
 
       await saveAuthSession(
@@ -212,7 +215,11 @@ export default function ParentSignupScreen() {
           editable={!loading}
         />
 
+        <Text style={{ fontSize: 16, color: '#475569', lineHeight: 24 }}>
+          계정 확인과 돌봄 서비스에 이름, 생년월일, 성별, 연락처, 주소와 비밀번호를 사용합니다. 연결한 보호자와 일정, 복약 및 돌봄 정보를 공유합니다. 대화는 응답과 기록 조회에 사용하며 계정 정보는 탈퇴할 때 삭제합니다. 필수 동의를 거부하면 가입할 수 없습니다. 위치, 대화 공유 및 음성 건강 분석은 설정에서 따로 선택합니다.
+        </Text>
         <TouchableOpacity
+          accessibilityRole="checkbox" accessibilityState={{ checked: agreed }}
           style={styles.agreeBox}
           onPress={() => setAgreed((prev) => !prev)}
           activeOpacity={0.8}
@@ -220,7 +227,7 @@ export default function ParentSignupScreen() {
           <View style={[styles.checkbox, agreed && styles.checkboxChecked]}>
             {agreed && <Text style={styles.checkmark}>✓</Text>}
           </View>
-          <Text style={styles.agreeText}>개인정보 수집 및 이용에 동의합니다.</Text>
+          <Text style={styles.agreeText}>[필수] 개인정보 수집 및 이용에 동의합니다.</Text>
         </TouchableOpacity>
 
         <TouchableOpacity

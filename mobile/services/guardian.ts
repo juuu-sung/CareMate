@@ -233,6 +233,8 @@ export function deleteGuardianSafetyZone(
 }
 
 export type GuardianSignupPayload = {
+  account_consent: boolean;
+  policy_version: string;
   name: string;
   birth: string;
   phone: string;
@@ -311,14 +313,30 @@ export type UtteranceHealthAnalysisResponse = {
   items: UtteranceHealthItem[];
 };
 
+type UtteranceHealthAnalysisOptions = {
+  limit?: number;
+  startDate?: string;
+  endDate?: string;
+};
+
 export function getUtteranceHealthAnalysis(
   elderUserId: string,
   _linkId: string,
-  limit = 40,
+  options: number | UtteranceHealthAnalysisOptions = 40,
 ) {
+  const resolvedOptions =
+    typeof options === 'number'
+      ? { limit: options }
+      : options;
   const searchParams = new URLSearchParams({
-    limit: String(limit),
+    limit: String(resolvedOptions.limit ?? 40),
   });
+  if (resolvedOptions.startDate) {
+    searchParams.set('start_date', resolvedOptions.startDate);
+  }
+  if (resolvedOptions.endDate) {
+    searchParams.set('end_date', resolvedOptions.endDate);
+  }
   return apiGet<UtteranceHealthAnalysisResponse>(
     `/guardians/elders/${elderUserId}/health-analysis/utterances?${searchParams.toString()}`
   );

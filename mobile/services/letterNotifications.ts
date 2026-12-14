@@ -62,6 +62,14 @@ async function writeSeenGuardianLetterState(state: SeenGuardianLetterState) {
   );
 }
 
+export async function clearGuardianLetterState(elderUserId: string) {
+  const state = await readSeenGuardianLetterState();
+  for (const key of Object.keys(state)) {
+    if (key.startsWith(elderUserId + '::')) delete state[key];
+  }
+  await writeSeenGuardianLetterState(state);
+}
+
 export async function primeGuardianLetterNotificationState(
   elderUserId: string,
   linkCode: string

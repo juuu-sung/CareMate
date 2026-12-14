@@ -1,3 +1,4 @@
+import { allowsLocation } from "@/services/privacy";
 import * as Location from "expo-location";
 import type * as ExpoTaskManager from "expo-task-manager";
 
@@ -65,6 +66,10 @@ if (TaskManager && !TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK_NAME)) {
           return;
         }
 
+        if (!(await allowsLocation())) {
+          await stopBackgroundLocationSync();
+          return;
+        }
         await syncElderLocation({
           latitude: current.coords.latitude,
           longitude: current.coords.longitude,
@@ -95,6 +100,7 @@ export async function syncCurrentElderLocation({
     return;
   }
 
+  if (!(await allowsLocation())) return;
   const permission = await Location.getForegroundPermissionsAsync();
   if (!permission.granted) {
     return;
@@ -132,6 +138,7 @@ export async function syncRequestedElderLocation({
     return false;
   }
 
+  if (!(await allowsLocation())) return false;
   const request = await getPendingLocationRequest();
   if (!request.pending) {
     return false;
@@ -199,6 +206,13 @@ export async function ensureBackgroundLocationSync({
     };
   }
 
+  if (!(await allowsLocation())) {
+    await stopBackgroundLocationSync();
+    return {
+      available: true, started: false, foregroundGranted: false, backgroundGranted: false,
+      canAskBackgroundAgain: false, message: "개인정보 설정에서 위치 공유 동의와 연결 상태를 확인해 주세요.",
+    };
+  }
   let foregroundPermission = await Location.getForegroundPermissionsAsync();
 
   if (!foregroundPermission.granted && foregroundPermission.canAskAgain) {

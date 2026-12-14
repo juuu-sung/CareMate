@@ -8,6 +8,17 @@ FastAPI 기반 서버 골격입니다.
 - `schemas`: 요청 및 응답 스키마
 - `core`: 설정과 데이터베이스 연결
 
+## LangGraph 일정 등록 파일럿
+
+일정 초안 작성·수정·취소·재확인에 LangGraph를 선택적으로 사용할 수 있습니다.
+기본값은 비활성화이며, DB 마이그레이션과 checkpoint 초기화 후 활성화합니다.
+[구성, 실행 준비, API 계약, 장애 복구와 테스트](../docs/architecture/langgraph-schedule-agent.md)를 참고하세요.
+
+## 개인정보 설정과 정리 작업
+
+[동의 항목, 보존 기간, 회원 탈퇴와 정리 작업](../docs/architecture/privacy.md)을 확인하세요.
+`python -m scripts.maintenance`는 삭제 대상 건수를 확인한 뒤 롤백합니다. 실제 삭제는 `--apply`를 지정한 경우에만 커밋합니다.
+
 ## Verified Install Versions
 
 팀원이 같은 백엔드 환경으로 받으려면 아래 기준으로 설치합니다.

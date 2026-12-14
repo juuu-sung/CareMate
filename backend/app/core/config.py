@@ -1,3 +1,4 @@
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,7 +15,10 @@ class Settings(BaseSettings):
     TTS_API_KEY: str | None = None
     MAP_API_KEY: str | None = None
     PUBLIC_DATA_API_KEY: str | None = None
-    LOCATION_RETENTION_DAYS: int = 30
+    LOCATION_RETENTION_DAYS: int = Field(default=30, ge=1)
+    CHAT_RETENTION_DAYS: int = Field(default=30, ge=1)
+    HEALTH_RETENTION_DAYS: int = Field(default=90, ge=1)
+    ACCESS_RETENTION_DAYS: int = Field(default=180, ge=1)
     LLM_PROVIDER: str = "stub"
     LLM_MODEL: str = "gpt-5.4-mini"
     LLM_REASONING_EFFORT: str = "medium"
@@ -33,6 +37,8 @@ class Settings(BaseSettings):
     TTS_RESPONSE_FORMAT: str = "mp3"
     TTS_INSTRUCTIONS: str | None = None
     AGENT_SESSION_TTL_MINUTES: int = 15
+    LANGGRAPH_SCHEDULE_ENABLED: bool = False
+    LANGGRAPH_SCHEDULE_ACCEPT_NEW: bool = True
     ALERT_SWEEP_TOKEN: str | None = None
     GUARDIAN_SESSION_TTL_MINUTES: int = 1440
     ELDER_SESSION_TTL_MINUTES: int = 1440

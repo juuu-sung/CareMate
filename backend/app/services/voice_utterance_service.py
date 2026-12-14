@@ -5,9 +5,12 @@
 import logging
 from datetime import datetime, timezone
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import has_consent
+from app.models.user import User
 from app.core.database import SessionLocal
 from app.models.voice_utterance import VoiceUtterance
 from app.models.voice_health_analysis import VoiceHealthAnalysis
@@ -34,6 +37,11 @@ def save_utterance_and_analysis(
 
     db = SessionLocal()
     try:
+        # Recheck after inference in case consent was withdrawn or the user left.
+        if not db.query(User).filter_by(id=elder_user_id).with_for_update().first():
+            return
+        if not has_consent(db, elder_user_id, "voice_health"):
+            return
         _do_save(
             db=db,
             elder_user_id=elder_user_id,
@@ -108,20 +116,12 @@ def _do_save(
     db.add(analysis)
     db.commit()
 
-    logger.info(
-        "voice utterance 저장 완료 elder_user_id=%s utterance_id=%s "
-        "cog_wav=%.3f dep=%.3f ins=%.3f cog_text=%.3f",
-        elder_user_id,
-        utterance_id,
-        c.probability if c.probability is not None else -1,
-        d.probability if d.probability is not None else -1,
-        i.probability if i.probability is not None else -1,
-        t.probability if t and t.probability is not None else -1,
-    )
+    logger.info("음성 분석 결과 저장 완료")
 
     # 일별 집계 upsert (오류 무시)
     try:
         from app.services.daily_aggregation_service import upsert_daily_analysis
-        upsert_daily_analysis(db, elder_user_id=elder_user_id, date=now.date())
+        if db.query(User).filter_by(id=elder_user_id).with_for_update().first() and has_consent(db, elder_user_id, "voice_health"):
+            upsert_daily_analysis(db, elder_user_id=elder_user_id, date=now.astimezone(ZoneInfo("Asia/Seoul")).date())
     except Exception:
         logger.warning("일별 집계 upsert 실패 elder_user_id=%s", elder_user_id)

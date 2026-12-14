@@ -3,7 +3,6 @@
     "name": "CareMate",
     "slug": "caremate",
     "scheme": "caremate",
-    "jsEngine": "jsc",
     "ios": {
       "bundleIdentifier": "com.kimjaeho.caremate",
       "infoPlist": {

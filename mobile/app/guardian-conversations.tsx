@@ -145,7 +145,8 @@ export default function GuardianConversationsScreen() {
     } catch (conversationError) {
       console.log('보호자 대화 조회 오류:', conversationError);
       setDays([]);
-      setError('대화 요약을 불러오지 못했어요.');
+      setError((conversationError as { status?: number }).status === 403
+        ? '부모님이 설정에서 대화 공유를 켜야 볼 수 있어요.' : '대화 요약을 불러오지 못했어요.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);

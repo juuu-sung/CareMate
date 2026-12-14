@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import has_consent
 from app.services.guardian_alert_service import create_guardian_alert
 
 
@@ -104,6 +105,8 @@ def _sweep_stale_locations(db: Session) -> int:
     ).mappings().all()
 
     for row in rows:
+        if not has_consent(db, row["senior_user_id"], "location"):
+            continue
         captured_at = row["captured_at"]
 
         if captured_at:

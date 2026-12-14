@@ -14,6 +14,7 @@ def create_guardian_alert(
     message: str,
     severity: str = "medium",
     dedupe_minutes: int = 30,
+    send_push: bool = True,
 ):
     threshold = datetime.now(timezone.utc) - timedelta(minutes=dedupe_minutes)
 
@@ -67,13 +68,14 @@ def create_guardian_alert(
             "message": message,
         },
     )
-    dispatch_alert_push(
-        db,
-        elder_user_id=elder_user_id,
-        alert_type=alert_type,
-        message=message,
-        severity=severity,
-    )
+    if send_push:
+        dispatch_alert_push(
+            db,
+            elder_user_id=elder_user_id,
+            alert_type=alert_type,
+            message=message,
+            severity=severity,
+        )
 
     return True
 

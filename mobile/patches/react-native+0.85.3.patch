@@ -1,0 +1,36 @@
+diff --git a/node_modules/react-native/sdks/hermes-engine/hermes-engine.podspec b/node_modules/react-native/sdks/hermes-engine/hermes-engine.podspec
+--- a/node_modules/react-native/sdks/hermes-engine/hermes-engine.podspec
++++ b/node_modules/react-native/sdks/hermes-engine/hermes-engine.podspec
+@@ -7,15 +7,15 @@ require "json"
+ require_relative "./hermes-utils.rb"
+ 
+ begin
+-  react_native_path = File.dirname(Pod::Executable.execute_command('node', ['-p',
++  react_native_path = File.dirname(Pod::Executable.execute_command('node', ['-p',
+     'require.resolve(
+     "react-native",
+     {paths: [process.argv[1]]},
+-    )', __dir__]).strip
+-  )
++    )', __dir__]).strip.force_encoding(Encoding::UTF_8)
++  ).force_encoding(Encoding::UTF_8)
+ rescue => e
+   # Fallback to the parent directory if the above command fails (e.g when building locally in OOT Platform)
+-  react_native_path = File.join(__dir__, "..", "..")
++  react_native_path = File.join(__dir__, "..", "..").force_encoding(Encoding::UTF_8)
+ end
+ 
+ # package.json
+@@ -88,9 +88,9 @@ Pod::Spec.new do |spec|
+     # When using the local prebuilt tarball, it should include hermesc compatible with the used VM.
+     # In other cases, when using Hermes V1, the prebuilt versioned binaries can be used.
+     if source_type != HermesEngineSourceType::LOCAL_PREBUILT_TARBALL
+-      hermes_compiler_path = File.dirname(Pod::Executable.execute_command('node', ['-p',
+-        "require.resolve(\"hermes-compiler\", {paths: [\"#{react_native_path}\"]})", __dir__]).strip
+-      )
++      hermes_compiler_resolve = Pod::Executable.execute_command('node', ['-p',
++        "require.resolve(\"hermes-compiler\", {paths: [\"#{react_native_path}\"]})", __dir__]).strip.force_encoding(Encoding::UTF_8)
++      hermes_compiler_path = File.dirname(hermes_compiler_resolve)
+ 
+       spec.user_target_xcconfig = {
+         'HERMES_CLI_PATH' => "#{hermes_compiler_path}/hermesc/osx-bin/hermesc"

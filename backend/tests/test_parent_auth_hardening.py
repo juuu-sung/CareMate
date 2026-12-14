@@ -3,6 +3,8 @@ import unittest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app.models.privacy import ConsentEvent
+from app.schemas.privacy import POLICY_VERSION
 from app.db.base import Base
 from app.models.elder_profile import ElderProfile
 from app.models.elder_session import ElderSession
@@ -30,6 +32,7 @@ class ParentAuthHardeningTest(unittest.TestCase):
             self.engine,
             tables=[
                 User.__table__,
+                ConsentEvent.__table__,
                 ElderProfile.__table__,
                 GuardianLink.__table__,
                 ElderSession.__table__,
@@ -66,6 +69,7 @@ class ParentAuthHardeningTest(unittest.TestCase):
         response = create_parent(
             self.db,
             ParentSignupRequest(
+                account_consent=True, policy_version=POLICY_VERSION,
                 name="신규 부모님",
                 birth="1948-03-04",
                 gender="남성",
@@ -76,6 +80,7 @@ class ParentAuthHardeningTest(unittest.TestCase):
         )
 
         parent = self.db.query(User).filter(User.id == response["parent_id"]).one()
+        self.assertTrue(self.db.query(ConsentEvent).filter_by(user_id=parent.id, scope="account").one().granted)
         self.assertNotEqual(parent.password_hash, "secure-password")
         self.assertTrue(verify_password("secure-password", parent.password_hash))
 

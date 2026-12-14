@@ -1,6 +1,8 @@
-import { apiPost, apiPut, buildAuthHeaders } from '@/services/api';
+import { apiPost, apiPut, authenticatedFetch } from '@/services/api';
 
 export type ParentSignupPayload = {
+  account_consent: boolean;
+  policy_version: string;
   name: string;
   birth: string;
   gender: string;
@@ -103,11 +105,10 @@ export async function updateParentCareInfoWithImages(
     throw new Error('EXPO_PUBLIC_API_BASE_URL이 설정되지 않았습니다.');
   }
 
-  const response = await fetch(
+  const response = await authenticatedFetch(
     `${BASE_URL}/parents/${parentId}/care-info-with-images`,
     {
       method: 'PUT',
-      headers: await buildAuthHeaders(),
       body: formData,
     }
   );
@@ -140,11 +141,10 @@ export async function analyzeParentMedicationImages(
     throw new Error('EXPO_PUBLIC_API_BASE_URL이 설정되지 않았습니다.');
   }
 
-  const response = await fetch(
+  const response = await authenticatedFetch(
     `${BASE_URL}/parents/${parentId}/medication-image-analysis`,
     {
       method: 'POST',
-      headers: await buildAuthHeaders(),
       body: formData,
     }
   );

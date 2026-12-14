@@ -2,8 +2,10 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+from app.schemas.privacy import SignupConsent
 
-class ParentSignupRequest(BaseModel):
+
+class ParentSignupRequest(SignupConsent):
     name: str
     birth: str
     gender: str

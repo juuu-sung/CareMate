@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import sharing_required
 from app.api.deps import (
     CarePrincipal,
     get_current_care_principal,
@@ -37,6 +38,7 @@ def create_location(
 
 
 @router.post("/request", response_model=LocationRequestStatusResponse)
+@sharing_required("location")
 def create_location_request(
     principal: GuardianPrincipal = Depends(get_current_guardian),
     db: Session = Depends(get_db),
@@ -51,6 +53,7 @@ def create_location_request(
 
 
 @router.get("/request", response_model=LocationRequestStatusResponse)
+@sharing_required("location")
 def read_location_request_status(
     principal: CarePrincipal = Depends(get_current_care_principal),
     db: Session = Depends(get_db),

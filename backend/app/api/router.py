@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.routers.alerts import router as alerts_router
 from app.api.routers.chat import router as chat_router
+from app.api.routers.privacy import router as privacy_router
 from app.api.routers.parent import router as parent_router
 from app.api.routers.guardian import router as guardian_router
 from app.api.routers.health import router as health_router
@@ -31,3 +32,4 @@ api_router.include_router(guardian_link_router)
 api_router.include_router(location_router)
 api_router.include_router(elder_profile_router)
 api_router.include_router(voice_analysis_router)
+api_router.include_router(privacy_router)

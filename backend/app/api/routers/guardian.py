@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import sharing_required
 from app.core.database import get_db
 from app.api.deps import get_current_guardian
 from app.schemas.guardian import (
@@ -141,6 +142,7 @@ def read_guardian_alert_history(
 
 
 @router.get("/safety-zones", response_model=SafetyZoneListResponse)
+@sharing_required("location")
 def read_safety_zones(
     principal: GuardianPrincipal = Depends(get_current_guardian),
     db: Session = Depends(get_db),
@@ -158,6 +160,7 @@ def read_safety_zones(
 
 
 @router.post("/safety-zones", response_model=SafetyZoneItem)
+@sharing_required("location")
 def create_safety_zone_for_guardian(
     payload: SafetyZoneCreateRequest,
     principal: GuardianPrincipal = Depends(get_current_guardian),
@@ -175,6 +178,7 @@ def create_safety_zone_for_guardian(
 
 
 @router.patch("/safety-zones/{zone_id}", response_model=SafetyZoneItem)
+@sharing_required("location")
 def update_safety_zone_for_guardian(
     zone_id: str,
     payload: SafetyZoneUpdateRequest,
@@ -194,6 +198,7 @@ def update_safety_zone_for_guardian(
 
 
 @router.delete("/safety-zones/{zone_id}", response_model=SafetyZoneDeleteResponse)
+@sharing_required("location")
 def delete_safety_zone_for_guardian(
     zone_id: str,
     principal: GuardianPrincipal = Depends(get_current_guardian),
@@ -233,6 +238,7 @@ def update_guardian_alert(
 
 
 @router.get("/conversations", response_model=GuardianConversationsResponse)
+@sharing_required("conversation_sharing")
 def read_guardian_conversations(
     limit: int = Query(30, ge=1, le=100),
     principal: GuardianPrincipal = Depends(get_current_guardian),
@@ -333,6 +339,7 @@ class HealthExplainRequest(BaseModel):
 
 
 @router.post("/health-explain")
+@sharing_required("voice_health")
 def explain_health_metric(
     request: Request,
     payload: HealthExplainRequest,

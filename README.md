@@ -121,7 +121,7 @@ CareMate의 핵심은 “AI가 많은 일을 하는 것”이 아니라 **“잘
 | **Authenticated access** | 부모님·보호자 비밀번호 로그인과 만료·폐기 가능한 세션을 사용하고, 민감 API에서 본인 또는 연결된 어르신의 정보만 접근하도록 검증합니다. |
 | **Failure isolation** | AI·지도·기기 권한 오류가 복약·일정 등 핵심 기능 전체로 퍼지지 않게 나눅니다. |
 
-로그인·비용 발생 요청에는 요청 제한을 적용하고, 모바일 세션은 SecureStore에 저장합니다. 인증·권한·세션·요청 제한 관련 [백엔드 테스트](backend/tests) 45개를 통과했습니다.
+로그인·비용 발생 요청에는 요청 제한을 적용하고, 모바일 세션은 SecureStore에 저장합니다. 위치 수집·공유, 대화 공유, 음성 건강 분석은 부모님이 각각 선택합니다. [백엔드 테스트](backend/tests)에서 로그인, 권한, 동의 철회와 탈퇴 시 데이터 처리까지 확인할 수 있습니다.
 
 > [!IMPORTANT]
 > CareMate의 건강·음성 분석 기능은 진단이 아닌 **비진단 보조 지표**입니다. 전문 의료인의 진단과 치료를 대체하지 않습니다.
@@ -224,6 +224,8 @@ DATABASE_URL=postgresql+psycopg://caremate:caremate@localhost:5433/caremate \
   python -m uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
 ```
 
+기존 DB는 인증과 일정 브랜치의 마이그레이션이 합쳐지는 `0017_privacy`까지 적용해야 합니다. [LangGraph 설정](docs/architecture/langgraph-schedule-agent.md)과 [만료 데이터 정리 작업](docs/architecture/privacy.md)은 별도로 활성화합니다.
+
 서버가 실행되면 `http://localhost:8001/docs`에서 API 문서를 확인할 수 있습니다. 위 명령은 로컬 개발용입니다.
 
 `backend/.env`의 `OPENAI_API_KEY`를 설정하면 예제의 OpenAI 대화·STT·TTS 경로를 사용할 수 있습니다. 키 없이 화면·API 흐름을 확인하려면 `LLM_PROVIDER`, `STT_PROVIDER`, `TTS_PROVIDER`를 `stub`으로 설정하세요. 건강 분석 모델은 별도 가중치가 있어야 동작합니다.
@@ -279,6 +281,8 @@ EXPO_PUBLIC_API_BASE_URL=http://<YOUR_MAC_IP>:8001/api/v1
 | [API Specification](docs/api-spec/README.md) | 주요 요청·응답 계약 |
 | [Architecture](docs/architecture/README.md) | 서버 계층, 데이터 흐름, 외부 연동 |
 | [Database Schema](docs/architecture/database-schema.md) | PostgreSQL 스키마와 관계 |
+| [LangGraph 일정 에이전트](docs/architecture/langgraph-schedule-agent.md) | 일정 제안·재확인·재시도 및 활성화 방법 |
+| [개인정보 관리](docs/architecture/privacy.md) | 동의·철회, 접근 기록, 계정 삭제와 정리 작업 |
 | [Voice Agent E2E](docs/test-scenarios/voice-agent-e2e.md) | 음성 에이전트 핵심 테스트 시나리오 |
 | [Development Checklist](docs/project-management/development-checklist.md) | 팀 개발·검증 체크리스트 |
 | [Contributing Guide](CONTRIBUTING.md) | 로컬 개발 환경과 협업 규칙 |
@@ -292,8 +296,10 @@ EXPO_PUBLIC_API_BASE_URL=http://<YOUR_MAC_IP>:8001/api/v1
 - [x] 푸시 알림·Siri Shortcut·홈/잠금 화면 위젯
 - [x] Whisper LoRA 학습·평가와 XLS-R·KoELECTRA 추론 연동
 - [x] 부모님·보호자 비밀번호 로그인과 민감 API 접근 권한 검증
+- [x] 로그인 세션과 LangGraph 일정 등록 흐름 통합
+- [x] 개인정보 선택 동의·철회, 접근 기록, 탈퇴 및 보존 기간별 정리 구현
 - [ ] 핵심 음성·복약·위치 시나리오 실기기 E2E 자동화
-- [ ] 개인정보 동의·보존·삭제·접근 기록 정책 고도화
+- [ ] 전용 PostgreSQL에서 통합 검증 후 운영 보존 기간 확정 및 정리 작업 배포
 - [ ] 건강 신호 모델의 외부 검증과 편향 분석
 
 <div align="center">

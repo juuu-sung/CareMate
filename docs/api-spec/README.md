@@ -10,7 +10,7 @@
 - 음성 업로드 API는 `multipart/form-data` 사용
 - 시간 필드: ISO 8601 문자열
 - 좌표 필드: WGS84 기준 `latitude`, `longitude`
-- 위치 API는 상시 수집된 최신 위치를 조회하는 방식을 기준으로 설계
+- 위치 수집 및 조회에는 부모님의 위치 동의 필요
 
 ## 2. 권한 범위
 
@@ -18,7 +18,9 @@
 - `guardian`: 보호자 앱
 - `shared`: 양쪽 모두 사용 가능
 
-초기 MVP에서는 인증 세부 구현 전이므로 권한 범위만 명세하고, 실제 토큰 규칙은 추후 확정합니다.
+보호된 API는 가입·로그인 응답의 `access_token`을 `Authorization: Bearer <access_token>`으로 전달합니다. 서버에서 세션과 보호자 연결을 확인합니다. 부모님과 보호자 모두 가입 시 `account_consent: true`, `policy_version: "2026-12-14"`를 보냅니다.
+
+[개인정보 API와 보존·삭제](../architecture/privacy.md) 및 [일정 등록과 중복 요청 처리](../architecture/langgraph-schedule-agent.md)를 참고하세요. 전체 스키마는 실행 중인 서버의 `/docs`에서 확인할 수 있습니다.
 
 ## 3. 공통 응답 형식
 
@@ -49,7 +51,7 @@
 
 ### `POST /chat/message`
 
-- 권한: `user`
+- 권한: `shared`
 - 목적: 텍스트 질문을 받아 대화 응답 생성
 
 요청 필드:
@@ -102,7 +104,7 @@
 
 ### `POST /chat/speech`
 
-- 권한: `user`
+- 권한: `shared`
 - 목적: 음성 파일을 받아 STT 처리 후 노인특화 AI 에이전트 응답 생성
 - Content-Type: `multipart/form-data`
 
@@ -168,7 +170,7 @@
 
 - 재확인 질문은 STT 신뢰도가 낮거나 의도 분류가 애매할 때 우선 사용
 - 원문 해석이 불안정할 경우 정답처럼 답하지 않음
-- 음성 원문 저장 여부는 추후 개인정보 및 운영 정책에 따라 확정
+- 음성 대화에는 STT가 사용됩니다. 부모님이 별도로 동의하면 음성 건강 분석이 실행되고, 대화 공유에도 동의하면 보호자가 전사문 미리보기를 볼 수 있습니다.
 - 초기 MVP는 비실시간 업로드 기반 턴형 음성 대화만 지원
 
 ### `GET /guardians/dashboard`
@@ -255,7 +257,7 @@
 ]
 ```
 
-### `POST /location`
+### `POST /locations`
 
 - 권한: `user`
 - 목적: 앱이 최신 위치를 서버에 전송
@@ -281,7 +283,7 @@
 }
 ```
 
-### `GET /location/latest`
+### `GET /guardian-link/latest-location`
 
 - 권한: `guardian`
 - 목적: 보호자 앱에서 최신 위치 확인
@@ -348,11 +350,8 @@
 
 ## 5. 다음 확정 항목
 
-- 인증 방식과 사용자 구분
 - 보호자와 대상자 매핑 규칙
 - 알림 상태값 목록
 - 이상 징후 규칙과 임계값
-- 위치 보관 기간과 삭제 정책
 - 음성 업로드 길이 제한과 허용 포맷
 - STT confidence 임계값
-- 전사문 사용자 노출 정책

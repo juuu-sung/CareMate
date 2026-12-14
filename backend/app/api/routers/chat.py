@@ -1,6 +1,8 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
+from app.services.privacy_service import has_consent
 from app.core.database import get_db
 from app.api.deps import CarePrincipal, get_current_care_principal
 from app.schemas.chat import (
@@ -18,6 +20,7 @@ from app.services.llm_service import build_chat_response, build_speech_response
 from app.services.chat_log_service import list_chat_logs
 from app.services.openai_service import OpenAIServiceError, generate_place_status_summary
 from app.services.openai_tts_service import OpenAITTSServiceError, synthesize_speech
+from app.services.schedule_graph_service import ScheduleRequestConflict
 
 router = APIRouter()
 
@@ -26,6 +29,7 @@ router = APIRouter()
 def send_message(
     request: Request,
     payload: ChatMessageRequest,
+    background_tasks: BackgroundTasks,
     principal: CarePrincipal = Depends(get_current_care_principal),
     db: Session = Depends(get_db),
 ) -> ChatMessageResponse:
@@ -43,8 +47,14 @@ def send_message(
             "requester_role": "guardian" if principal.role == "guardian" else "parent",
         }
     )
+    if (payload.latitude is not None or payload.longitude is not None) and not has_consent(db, principal.elder_user_id, "location"):
+        payload = payload.model_copy(update={"latitude": None, "longitude": None})
     try:
-        return build_chat_response(payload, db)
+        result = build_chat_response(payload, db)
+        _queue_schedule_notifications(background_tasks)
+        return result
+    except ScheduleRequestConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -107,6 +117,8 @@ async def send_speech(
     audio_duration_ms: int | None = Form(default=None),
     client_message_id: str | None = Form(default=None),
     session_id: str | None = Form(default=None),
+    proposal_id: str | None = Form(default=None),
+    proposal_version: int | None = Form(default=None, ge=1),
     elder_user_id: str | None = Form(default=None),
     requester_role: str = Form("parent"),
     link_code: str | None = Form(default=None),
@@ -127,12 +139,16 @@ async def send_speech(
     link_code = principal.link_code
     requester_role = "guardian" if principal.role == "guardian" else "parent"
 
+    if (latitude is not None or longitude is not None) and not has_consent(db, elder_user_id, "location"):
+        latitude = longitude = None
     payload = ChatSpeechRequest(
         mode=mode,
         audio_format=audio_format,
         audio_duration_ms=audio_duration_ms,
         client_message_id=client_message_id,
         session_id=session_id,
+        proposal_id=proposal_id,
+        proposal_version=proposal_version,
         elder_user_id=elder_user_id,
         requester_role=requester_role,
         link_code=link_code,
@@ -142,16 +158,31 @@ async def send_speech(
     )
 
     try:
-        return build_speech_response(
-            db,
-            payload,
-            audio_filename=audio_file.filename,
-            audio_bytes=audio_bytes,
-            audio_content_type=audio_file.content_type,
-            background_tasks=background_tasks,
-        )
+        # The synchronous STT/graph/SQL work owns its DB session in one worker.
+        bind = db.get_bind()
+
+        def process_speech():
+            with Session(bind) as speech_db:
+                return build_speech_response(
+                    speech_db, payload, audio_filename=audio_file.filename,
+                    audio_bytes=audio_bytes, audio_content_type=audio_file.content_type,
+                    background_tasks=background_tasks,
+                )
+
+        result = await run_in_threadpool(process_speech)
+        _queue_schedule_notifications(background_tasks)
+        return result
+    except ScheduleRequestConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _queue_schedule_notifications(background_tasks):
+    from app.core.config import settings
+    if settings.LANGGRAPH_SCHEDULE_ENABLED:
+        from app.services.schedule_outbox_service import deliver_schedule_notifications
+        background_tasks.add_task(deliver_schedule_notifications)
 
 
 @router.post("/tts")

@@ -176,6 +176,8 @@ def dispatch_alert_push(
     alert_type: str,
     message: str,
     severity: str,
+    raise_on_error: bool = False,
+    event_id: str | None = None,
 ) -> int:
     target_role = "elder" if alert_type in LOCATION_REQUEST_ALERT_TYPES else "guardian"
     tokens = _list_enabled_tokens(db, elder_user_id=elder_user_id, user_role=target_role)
@@ -191,16 +193,19 @@ def dispatch_alert_push(
         "alertType": alert_type,
         "severity": severity,
     }
+    if event_id:
+        data["eventId"] = event_id
 
     return send_expo_push_notifications(
-        {
+        ({
             "to": token,
             "title": title,
             "body": message,
             "sound": "default",
             "data": data,
         }
-        for token in tokens
+        for token in tokens),
+        raise_on_error=raise_on_error,
     )
 
 
@@ -246,7 +251,7 @@ def dispatch_elder_schedule_sync_push(
     )
 
 
-def send_expo_push_notifications(messages: Iterable[dict[str, Any]]) -> int:
+def send_expo_push_notifications(messages: Iterable[dict[str, Any]], *, raise_on_error: bool = False) -> int:
     payload = list(messages)
     if not payload:
         return 0
@@ -263,9 +268,15 @@ def send_expo_push_notifications(messages: Iterable[dict[str, Any]]) -> int:
 
     try:
         with urllib.request.urlopen(request, timeout=3) as response:
-            response.read()
+            body = response.read()
+        if raise_on_error:
+            tickets = json.loads(body).get("data", [])
+            if not isinstance(tickets, list) or len(tickets) != len(payload) or any(item.get("status") != "ok" for item in tickets):
+                raise RuntimeError("Expo did not accept every notification")
         return len(payload)
     except (urllib.error.URLError, TimeoutError, OSError) as error:
+        if raise_on_error:
+            raise
         print("[PushNotification] Expo push send failed:", error)
         return 0
 

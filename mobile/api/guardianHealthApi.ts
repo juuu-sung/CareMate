@@ -1,3 +1,5 @@
+import { authenticatedFetch } from '@/services/api';
+
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
 
 export type HeartRateLatestResponse = {
@@ -28,7 +30,7 @@ export async function getLatestHeartRate(
     elder_user_id: elderUserId,
   });
 
-  const response = await fetch(
+  const response = await authenticatedFetch(
     `${API_BASE_URL}/guardian-health/latest?${query.toString()}`
   );
 
@@ -49,7 +51,7 @@ export async function getHeartRateHistory(
     hours: String(hours),
   });
 
-  const response = await fetch(
+  const response = await authenticatedFetch(
     `${API_BASE_URL}/guardian-health/history?${query.toString()}`
   );
 
@@ -67,18 +69,21 @@ export async function postHeartRate(input: {
   measured_at: string;
   source?: string;
 }) {
-  const response = await fetch(`${API_BASE_URL}/guardian-health/heart-rate`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      elder_user_id: input.elder_user_id,
-      heart_rate: input.heart_rate,
-      measured_at: input.measured_at,
-      source: input.source ?? "Apple Watch",
-    }),
-  });
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/guardian-health/heart-rate`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        elder_user_id: input.elder_user_id,
+        heart_rate: input.heart_rate,
+        measured_at: input.measured_at,
+        source: input.source ?? "Apple Watch",
+      }),
+    }
+  );
 
   if (!response.ok) {
     const text = await response.text();

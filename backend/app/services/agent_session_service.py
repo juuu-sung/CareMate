@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -6,6 +7,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.schemas.agent import AgentSessionState, AgentSlots
+
+
+def session_prefix(elder_user_id: str) -> str:
+    return hashlib.sha256(elder_user_id.encode()).hexdigest() + ":"
+
+
+def private_session_key(elder_user_id, role, link_code, session_id) -> str:
+    owner = [role, link_code if role == "guardian" else None, session_id]
+    return session_prefix(elder_user_id or "") + role + ":" + hashlib.sha256(json.dumps(owner).encode()).hexdigest()
 
 
 def get_session(db: Session, session_id: str | None) -> AgentSessionState | None:

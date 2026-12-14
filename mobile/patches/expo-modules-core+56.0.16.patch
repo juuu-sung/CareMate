@@ -1,0 +1,17 @@
+diff --git a/node_modules/expo-modules-core/ios/Core/SharedObjects/SharedObjectRegistry.swift b/node_modules/expo-modules-core/ios/Core/SharedObjects/SharedObjectRegistry.swift
+--- a/node_modules/expo-modules-core/ios/Core/SharedObjects/SharedObjectRegistry.swift
++++ b/node_modules/expo-modules-core/ios/Core/SharedObjects/SharedObjectRegistry.swift
+@@ -30,11 +30,11 @@ private final class SharedObjectPair: Sendable {
+ /**
+  The registry of shared objects.
+  */
+-public final class SharedObjectRegistry: Sendable {
++public final class SharedObjectRegistry: @unchecked Sendable {
+   /**
+    Weak reference to the app context for the registry.
+    */
+-  private weak let appContext: AppContext?
++  private weak var appContext: AppContext?
+ 
+   internal struct State: Sendable {
+     /**

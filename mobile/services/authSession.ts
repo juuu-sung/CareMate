@@ -25,6 +25,7 @@ export type GuardianAuthSession = {
   /** @deprecated 화면 전환 호환용 비밀값이 아닌 연결 ID */
   linkCode: string;
   accessToken: string;
+  expiresAt: string;
   medications: string;
   diseases: string;
   allergies: string;
@@ -40,14 +41,27 @@ const LEGACY_SESSION_FILE_URI = FileSystem.documentDirectory
   ? `${FileSystem.documentDirectory}caremate-auth-session.json`
   : null;
 
-type AuthSessionListener = (session: AuthSession | null) => void;
+export type AuthSessionChangeReason =
+  | 'saved'
+  | 'logout'
+  | 'expired'
+  | 'invalid'
+  | 'unauthorized';
+
+type AuthSessionListener = (
+  session: AuthSession | null,
+  reason: AuthSessionChangeReason
+) => void;
 
 const authSessionListeners = new Set<AuthSessionListener>();
 
-function emitAuthSessionChange(session: AuthSession | null) {
+function emitAuthSessionChange(
+  session: AuthSession | null,
+  reason: AuthSessionChangeReason
+) {
   authSessionListeners.forEach((listener) => {
     try {
-      listener(session);
+      listener(session, reason);
     } catch (error) {
       console.log('auth session listener error:', error);
     }
@@ -112,8 +126,16 @@ function parseAuthSession(value: unknown): AuthSession | null {
     const parentName = normalizeString(value.parentName);
     const linkId = normalizeString(value.linkId) || normalizeString(value.linkCode);
     const accessToken = normalizeString(value.accessToken);
+    const expiresAt = normalizeString(value.expiresAt);
 
-    if (!guardianId || !parentId || !parentName || !linkId || !accessToken) {
+    if (
+      !guardianId ||
+      !parentId ||
+      !parentName ||
+      !linkId ||
+      !accessToken ||
+      !expiresAt
+    ) {
       return null;
     }
 
@@ -127,6 +149,7 @@ function parseAuthSession(value: unknown): AuthSession | null {
       linkId,
       linkCode: linkId,
       accessToken,
+      expiresAt,
       medications: normalizeString(value.medications),
       diseases: normalizeString(value.diseases),
       allergies: normalizeString(value.allergies),
@@ -172,6 +195,7 @@ export function buildGuardianAuthSession(input: {
   parentGender?: string;
   linkId: string;
   accessToken?: string;
+  expiresAt?: string;
   medications?: string;
   diseases?: string;
   allergies?: string;
@@ -189,6 +213,7 @@ export function buildGuardianAuthSession(input: {
     linkId: input.linkId,
     linkCode: input.linkId,
     accessToken: input.accessToken || '',
+    expiresAt: input.expiresAt || '',
     medications: input.medications || '',
     diseases: input.diseases || '',
     allergies: input.allergies || '',
@@ -220,6 +245,7 @@ export function getAuthSessionHomeRoute(session: AuthSession) {
   return {
     pathname: '/guardian-home' as const,
     params: {
+      guardianId: session.guardianId,
       parentId: session.parentId,
       parentName: session.parentName,
       parentAge: session.parentAge,
@@ -256,17 +282,19 @@ function isSamePrincipal(existing: AuthSession, next: AuthSession) {
 
 export async function saveAuthSession(session: AuthSession) {
   let sessionToSave = session;
-  if (!session.accessToken || (session.role === 'parent' && !session.expiresAt)) {
+  if (!session.accessToken || !session.expiresAt) {
     const existingSession = await loadAuthSession();
     if (existingSession && isSamePrincipal(existingSession, session)) {
       sessionToSave = {
         ...session,
         accessToken: session.accessToken || existingSession.accessToken,
-        ...(session.role === 'parent' && existingSession.role === 'parent'
-          ? { expiresAt: session.expiresAt || existingSession.expiresAt }
-          : {}),
+        expiresAt: session.expiresAt || existingSession.expiresAt,
       } as AuthSession;
     }
+  }
+
+  if (!sessionToSave.accessToken || isAuthSessionExpired(sessionToSave)) {
+    throw new Error('유효한 로그인 세션이 없어 정보를 저장할 수 없습니다.');
   }
 
   const persistedSession = sessionToSave.role === 'guardian'
@@ -283,24 +311,64 @@ export async function saveAuthSession(session: AuthSession) {
 
   await SecureStore.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(persistedSession));
   await deleteLegacySessionFile();
-  emitAuthSessionChange(sessionToSave);
+  emitAuthSessionChange(sessionToSave, 'saved');
+}
+
+export function getAuthSessionExpiryMs(session: AuthSession) {
+  return Date.parse(session.expiresAt);
+}
+
+export function isAuthSessionExpired(
+  session: AuthSession,
+  nowMs: number = Date.now()
+) {
+  const expiryMs = getAuthSessionExpiryMs(session);
+  return !Number.isFinite(expiryMs) || expiryMs <= nowMs;
+}
+
+let invalidationPromise: Promise<void> | null = null;
+
+async function invalidateStoredSession(reason: AuthSessionChangeReason) {
+  if (invalidationPromise) {
+    return invalidationPromise;
+  }
+
+  invalidationPromise = (async () => {
+    try {
+      await SecureStore.deleteItemAsync(SESSION_STORAGE_KEY);
+      await deleteLegacySessionFile();
+    } catch (error) {
+      console.log('auth session cleanup error:', error);
+    } finally {
+      emitAuthSessionChange(null, reason);
+    }
+  })().finally(() => {
+    invalidationPromise = null;
+  });
+
+  return invalidationPromise;
+}
+
+export async function invalidateAuthSession(
+  reason: Extract<AuthSessionChangeReason, 'expired' | 'invalid' | 'unauthorized'>
+) {
+  await invalidateStoredSession(reason);
 }
 
 export async function loadAuthSession() {
+  let storedContents: string | null = null;
+
   try {
-    const contents = await SecureStore.getItemAsync(SESSION_STORAGE_KEY);
-    if (contents) {
+    storedContents = await SecureStore.getItemAsync(SESSION_STORAGE_KEY);
+    if (storedContents) {
       await deleteLegacySessionFile();
-      const session = parseAuthSession(JSON.parse(contents));
-      const parentExpiryMs = session?.role === 'parent'
-        ? Date.parse(session.expiresAt)
-        : Number.POSITIVE_INFINITY;
-      if (
-        !session ||
-        !Number.isFinite(parentExpiryMs) ||
-        parentExpiryMs <= Date.now()
-      ) {
-        await SecureStore.deleteItemAsync(SESSION_STORAGE_KEY);
+      const session = parseAuthSession(JSON.parse(storedContents));
+      if (!session) {
+        await invalidateStoredSession('invalid');
+        return null;
+      }
+      if (isAuthSessionExpired(session)) {
+        await invalidateStoredSession('expired');
         return null;
       }
       return session;
@@ -317,12 +385,26 @@ export async function loadAuthSession() {
 
     const legacyContents = await FileSystem.readAsStringAsync(LEGACY_SESSION_FILE_URI);
     const legacySession = parseAuthSession(JSON.parse(legacyContents));
-    if (legacySession?.role === 'parent') {
-      await SecureStore.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(legacySession));
+    if (!legacySession || isAuthSessionExpired(legacySession)) {
+      await deleteLegacySessionFile();
+      return null;
     }
+    if (legacySession.role !== 'parent') {
+      await deleteLegacySessionFile();
+      return null;
+    }
+
+    await SecureStore.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(legacySession));
     await deleteLegacySessionFile();
     return legacySession;
   } catch {
+    if (storedContents) {
+      try {
+        await invalidateStoredSession('invalid');
+      } catch {
+        // The next app activation or API request will retry cleanup.
+      }
+    }
     return null;
   }
 }
@@ -330,7 +412,7 @@ export async function loadAuthSession() {
 export async function clearAuthSession() {
   await SecureStore.deleteItemAsync(SESSION_STORAGE_KEY);
   await deleteLegacySessionFile();
-  emitAuthSessionChange(null);
+  emitAuthSessionChange(null, 'logout');
 }
 
 async function deleteLegacySessionFile() {
