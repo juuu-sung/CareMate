@@ -2,10 +2,11 @@ from collections.abc import Generator
 from dataclasses import dataclass
 from typing import Literal
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import check_guardian_request
 from app.core.database import SessionLocal
 from app.services.guardian_auth_service import (
     GuardianAuthenticationError,
@@ -56,11 +57,15 @@ def _access_token(
 def get_current_guardian(
     credentials: HTTPAuthorizationCredentials | None = Depends(session_bearer),
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> GuardianPrincipal:
     token = _access_token(credentials, "보호자 로그인이 필요합니다.")
 
     try:
-        return authenticate_guardian_session(db, token)
+        guardian = authenticate_guardian_session(db, token)
+        if request is not None:
+            check_guardian_request(db, request, guardian)
+        return guardian
     except GuardianAuthenticationError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -110,6 +115,7 @@ def get_current_elder(
 def get_current_care_principal(
     credentials: HTTPAuthorizationCredentials | None = Depends(session_bearer),
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> CarePrincipal:
     token = _access_token(credentials, "로그인이 필요합니다.")
 
@@ -137,6 +143,8 @@ def get_current_care_principal(
 
     try:
         guardian = authenticate_guardian_session(db, token)
+        if request is not None:
+            check_guardian_request(db, request, guardian)
         return CarePrincipal(
             role="guardian",
             session_id=guardian.session_id,

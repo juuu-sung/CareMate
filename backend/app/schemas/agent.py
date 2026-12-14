@@ -81,4 +81,6 @@ class AgentPlan(BaseModel):
     clarification_question: str | None = None
     pending_action: AgentAction | None = None
     executed_action: AgentAction | None = None
+    proposal_id: str | None = None
+    proposal_version: int | None = None
 

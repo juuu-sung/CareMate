@@ -1,4 +1,4 @@
-import { buildAuthHeaders } from '@/services/api';
+import { authenticatedFetch } from '@/services/api';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL;
 
@@ -17,9 +17,8 @@ export async function fetchElderAgentProfile(
     };
   }
 
-  const response = await fetch(
-    `${API_BASE_URL}/elder-profiles/${elderUserId}/agent`,
-    { headers: await buildAuthHeaders() }
+  const response = await authenticatedFetch(
+    `${API_BASE_URL}/elder-profiles/${elderUserId}/agent`
   );
 
   if (!response.ok) {
@@ -38,13 +37,13 @@ export async function updateElderAgentProfile({
   agentName: string;
   selectedVoice?: string;
 }) {
-  const response = await fetch(
+  const response = await authenticatedFetch(
     `${API_BASE_URL}/elder-profiles/${elderUserId}/agent`,
     {
       method: 'PATCH',
-      headers: await buildAuthHeaders({
+      headers: {
         'Content-Type': 'application/json',
-      }),
+      },
       body: JSON.stringify({
         agent_name: agentName,
         selected_voice: selectedVoice ?? null,

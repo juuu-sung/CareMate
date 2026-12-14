@@ -2,8 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, AppStateStatus } from 'react-native';
 import { Stack, usePathname, useRouter } from 'expo-router';
 
-import type { AuthSession } from '../services/authSession';
+import type {
+  AuthSession,
+  AuthSessionChangeReason,
+} from '../services/authSession';
 import {
+  getAuthSessionExpiryMs,
   getAuthSessionHomeRoute,
   loadAuthSession,
   subscribeAuthSession,
@@ -46,6 +50,46 @@ const PUBLIC_ENTRY_PATHS = new Set([
   '/guardian-signup',
 ]);
 
+const PARENT_PROTECTED_PATHS = new Set([
+  '/parent-complete',
+  '/parent-agent-voice-setup',
+  '/parent-agent-name-setup',
+  '/parent-location-permission',
+  '/home',
+  '/calendar',
+  '/elder-medication',
+  '/settings',
+]);
+
+const GUARDIAN_PROTECTED_PATHS = new Set([
+  '/guardian-parent-info',
+  '/guardian-home',
+  '/guardian-health',
+  '/guardian-alerts',
+  '/guardian-alert-history',
+  '/guardian-medications',
+  '/guardian-conversations',
+  '/guardian-depression-risk',
+  '/guardian-location',
+  '/guardian-letter',
+  '/guardian-calendar',
+  '/guardian-safety-dashboard',
+  '/guardian-schedules',
+]);
+
+type RouteAccess = 'public' | AuthSession['role'] | 'unknown';
+
+function getRouteAccess(pathname: string): RouteAccess {
+  if (PUBLIC_ENTRY_PATHS.has(pathname)) return 'public';
+  if (PARENT_PROTECTED_PATHS.has(pathname)) return 'parent';
+  if (GUARDIAN_PROTECTED_PATHS.has(pathname)) return 'guardian';
+  return 'unknown';
+}
+
+function shouldShowSessionEndedNotice(reason: AuthSessionChangeReason) {
+  return reason === 'expired' || reason === 'unauthorized';
+}
+
 function isSameAuthSession(
   currentSession: AuthSession | null,
   nextSession: AuthSession | null
@@ -65,6 +109,7 @@ export default function RootLayout() {
 
   const pathnameRef = useRef(pathname);
   const authSessionRef = useRef<AuthSession | null>(null);
+  const sessionEndedNoticeShownRef = useRef(false);
 
   const isHandlingShortcutRef = useRef(false);
   const isShowingGuardianLetterAlertRef = useRef(false);
@@ -97,6 +142,12 @@ export default function RootLayout() {
       return nextSession;
     });
   }, []);
+
+  const revalidateStoredSession = useCallback(async () => {
+    const storedSession = await loadAuthSession();
+    applyAuthSession(storedSession);
+    return storedSession;
+  }, [applyAuthSession]);
 
   useEffect(() => {
     const subscription = addMedicationReminderResponseListener((data) => {
@@ -258,10 +309,6 @@ export default function RootLayout() {
         if (cancelled) return;
 
         applyAuthSession(storedSession);
-
-        if (storedSession && PUBLIC_ENTRY_PATHS.has(pathnameRef.current)) {
-          router.replace(getAuthSessionHomeRoute(storedSession));
-        }
       } catch (error) {
         console.log('SESSION RESTORE ERROR:', error);
       } finally {
@@ -276,13 +323,56 @@ export default function RootLayout() {
     return () => {
       cancelled = true;
     };
-  }, [applyAuthSession, router]);
+  }, [applyAuthSession]);
 
   useEffect(() => {
-    return subscribeAuthSession((nextSession) => {
+    return subscribeAuthSession((nextSession, reason) => {
       applyAuthSession(nextSession);
+
+      if (nextSession) {
+        sessionEndedNoticeShownRef.current = false;
+        return;
+      }
+
+      if (
+        shouldShowSessionEndedNotice(reason) &&
+        !sessionEndedNoticeShownRef.current
+      ) {
+        sessionEndedNoticeShownRef.current = true;
+        Alert.alert(
+          '로그인 만료',
+          '보안을 위해 로그인이 만료되었습니다. 다시 로그인해 주세요.'
+        );
+      }
     });
   }, [applyAuthSession]);
+
+  useEffect(() => {
+    if (!isSessionHydrated || appState !== 'active') {
+      return;
+    }
+
+    void revalidateStoredSession();
+  }, [appState, isSessionHydrated, revalidateStoredSession]);
+
+  useEffect(() => {
+    if (!isSessionHydrated || appState !== 'active' || !authSession) {
+      return;
+    }
+
+    const expiryMs = getAuthSessionExpiryMs(authSession);
+    const delayMs = Math.min(
+      Math.max(expiryMs - Date.now() + 100, 0),
+      2_147_000_000
+    );
+    const timeout = setTimeout(() => {
+      void revalidateStoredSession();
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timeout);
+    };
+  }, [appState, authSession, isSessionHydrated, revalidateStoredSession]);
 
   useEffect(() => {
     if (appState === 'active') {
@@ -316,7 +406,7 @@ export default function RootLayout() {
   }, [appState, authSession, isSessionHydrated]);
 
   useEffect(() => {
-    if (!isSessionHydrated || appState !== 'active') {
+    if (!isSessionHydrated) {
       return;
     }
 
@@ -324,6 +414,10 @@ export default function RootLayout() {
       void stopBackgroundLocationSync().catch((error) => {
         console.log('[LocationTask] stop background sync error:', error);
       });
+      return;
+    }
+
+    if (appState !== 'active') {
       return;
     }
 
@@ -534,7 +628,45 @@ export default function RootLayout() {
     };
   }, [isSessionHydrated, appState, authSession, router]);
 
-  if (!isSessionHydrated) {
+  // Both roles use the chat. Resolve the role from the stored session, never route params.
+  const routeAccess = pathname === '/chat' ? authSession?.role ?? 'parent' : getRouteAccess(pathname);
+  const shouldRedirectPublicEntry =
+    routeAccess === 'public' && authSession !== null;
+  const shouldRedirectProtectedRoute =
+    (routeAccess === 'parent' || routeAccess === 'guardian') &&
+    authSession?.role !== routeAccess;
+
+  useEffect(() => {
+    if (!isSessionHydrated) {
+      return;
+    }
+
+    if (routeAccess === 'public' && authSession) {
+      router.replace(getAuthSessionHomeRoute(authSession));
+      return;
+    }
+
+    if (routeAccess !== 'parent' && routeAccess !== 'guardian') {
+      return;
+    }
+
+    if (!authSession) {
+      router.replace(
+        routeAccess === 'parent' ? '/parent-login' : '/guardian-login'
+      );
+      return;
+    }
+
+    if (authSession.role !== routeAccess) {
+      router.replace(getAuthSessionHomeRoute(authSession));
+    }
+  }, [authSession, isSessionHydrated, routeAccess, router]);
+
+  if (
+    !isSessionHydrated ||
+    shouldRedirectPublicEntry ||
+    shouldRedirectProtectedRoute
+  ) {
     return null;
   }
 

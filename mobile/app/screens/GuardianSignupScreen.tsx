@@ -1,3 +1,4 @@
+import { POLICY_VERSION } from '@/services/privacy';
 import React, { useState } from 'react';
 import {
   SafeAreaView,
@@ -44,6 +45,7 @@ export default function GuardianSignupScreen() {
   const [password, setPassword] = useState('');
   const [passwordConfirm, setPasswordConfirm] = useState('');
   const [relation, setRelation] = useState('');
+  const [agreed, setAgreed] = useState(false);
   const [linkCode, setLinkCode] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -87,6 +89,10 @@ export default function GuardianSignupScreen() {
       return;
     }
 
+    if (!agreed) {
+      Alert.alert('동의 필요', '개인정보 수집 및 이용 안내를 확인해 주세요.');
+      return;
+    }
     const normalizedCode = linkCode.trim().toUpperCase();
 
     try {
@@ -97,6 +103,8 @@ export default function GuardianSignupScreen() {
         birth: birth.trim(),
         phone: phone.trim(),
         password,
+        account_consent: agreed,
+        policy_version: POLICY_VERSION,
         gender,
         relation,
         link_code: normalizedCode,
@@ -111,6 +119,7 @@ export default function GuardianSignupScreen() {
           parentGender: signupResult.parent_gender ?? '',
           linkId: signupResult.link_id,
           accessToken: signupResult.access_token,
+          expiresAt: signupResult.expires_at,
         })
       );
 
@@ -245,6 +254,16 @@ export default function GuardianSignupScreen() {
         <Text style={styles.helperText}>
           부모님 가입 완료 화면에 표시된 8자리 일회용 연동 코드를 입력해주세요.
         </Text>
+
+        <Text style={styles.helperText}>
+          계정 확인과 부모님 연결에 이름, 생년월일, 성별, 연락처와 비밀번호를 사용합니다. 계정 정보는 탈퇴할 때 삭제합니다. 필수 동의를 거부하면 가입할 수 없습니다.
+        </Text>
+        <TouchableOpacity accessibilityRole="checkbox" accessibilityState={{ checked: agreed }}
+          style={{ flexDirection: 'row', gap: 10, paddingVertical: 16, alignItems: 'center' }}
+          onPress={() => setAgreed(value => !value)}>
+          <Ionicons name={agreed ? 'checkbox' : 'square-outline'} size={26} color={ORANGE_DARK} />
+          <Text style={{ flex: 1, fontSize: 16 }}>[필수] 개인정보 수집 및 이용에 동의합니다.</Text>
+        </TouchableOpacity>
 
         <TouchableOpacity
           style={[styles.submitButton, loading && { opacity: 0.7 }]}

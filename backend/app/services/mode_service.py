@@ -1,6 +1,7 @@
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import has_consent
 from app.schemas.modes import CareModeResponse, CareModeUpdateRequest, GuardianOptions
 
 
@@ -20,15 +21,16 @@ def get_current_mode(db: Session, elder_user_id: str | None = None) -> CareModeR
         {"senior_user_id": elder_user_id},
     ).mappings().first()
 
+    allowed = has_consent(db, elder_user_id, "location")
     if not care_profile:
-        return CareModeResponse(mode="basic", options=GuardianOptions())
+        return CareModeResponse(mode="basic", options=GuardianOptions(always_on_location_enabled=allowed))
 
     return CareModeResponse(
         mode=care_profile["mode"],
         options=GuardianOptions(
             check_in_interval_minutes=care_profile["check_in_interval_minutes"],
             alert_repeat_count=care_profile["alert_repeat_count"],
-            always_on_location_enabled=care_profile["always_on_location_enabled"],
+            always_on_location_enabled=allowed and care_profile["always_on_location_enabled"],
         ),
     )
 
@@ -74,7 +76,7 @@ def update_mode(
             "mode": payload.mode,
             "check_in_interval_minutes": payload.options.check_in_interval_minutes,
             "alert_repeat_count": payload.options.alert_repeat_count,
-            "always_on_location_enabled": payload.options.always_on_location_enabled,
+            "always_on_location_enabled": payload.options.always_on_location_enabled and has_consent(db, elder_user_id, "location"),
         },
     )
     db.commit()

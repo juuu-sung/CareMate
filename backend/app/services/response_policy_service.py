@@ -305,7 +305,7 @@ def _build_location_lookup_answer(
 
     return (
         f"부모님 최근 위치는 {captured_label}에 갱신됐어요. "
-        f"좌표는 위도 {latitude:.5f}, 경도 {longitude:.5f}예요."
+        "정확한 위치는 보호자 지도에서 확인해 주세요."
     )
 
 

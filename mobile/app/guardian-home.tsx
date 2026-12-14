@@ -1,3 +1,4 @@
+import { DeleteAccount } from '@/components/common/PrivacyControls';
 import React from 'react';
 import {
   ActivityIndicator,
@@ -859,6 +860,7 @@ export default function GuardianHomeScreen() {
           )}
         </View>
 
+        <DeleteAccount guardian />
         <TouchableOpacity
           style={styles.logoutButton}
           activeOpacity={0.85}

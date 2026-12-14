@@ -12,7 +12,6 @@ import {
   Image,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
 
 import {
@@ -403,35 +402,82 @@ function supportedImageMimeType(value: string | undefined | null) {
   return '';
 }
 
+function inferImageMimeTypeFromName(value: string | undefined | null) {
+  const normalizedValue = String(value || '').split('?')[0].toLowerCase();
+
+  if (/\.(jpe?g)$/.test(normalizedValue)) {
+    return 'image/jpeg';
+  }
+
+  if (/\.png$/.test(normalizedValue)) {
+    return 'image/png';
+  }
+
+  if (/\.webp$/.test(normalizedValue)) {
+    return 'image/webp';
+  }
+
+  if (/\.(heic|heif)$/.test(normalizedValue)) {
+    return 'image/heic';
+  }
+
+  return '';
+}
+
+function getPickedImageMimeType(asset: ImagePicker.ImagePickerAsset) {
+  return (
+    asset.mimeType ||
+    inferImageMimeTypeFromName(asset.fileName) ||
+    inferImageMimeTypeFromName(asset.uri)
+  );
+}
+
+async function convertPickedImageToJpeg(
+  asset: ImagePicker.ImagePickerAsset,
+  type: 'medication' | 'medicationBag' | 'disease' | 'allergy',
+  index: number
+): Promise<PickedImageUpload | null> {
+  try {
+    const { manipulateAsync, SaveFormat } = await import('expo-image-manipulator');
+    const convertedImage = await manipulateAsync(
+      asset.uri,
+      [],
+      {
+        compress: 0.9,
+        format: SaveFormat.JPEG,
+      }
+    );
+
+    return {
+      uri: convertedImage.uri,
+      name: `${type}_${Date.now()}_${index + 1}.jpg`,
+      mimeType: 'image/jpeg',
+    };
+  } catch (error) {
+    console.log('사진 JPEG 변환 오류:', error);
+    return null;
+  }
+}
+
 async function normalizePickedImageAsset(
   asset: ImagePicker.ImagePickerAsset,
   type: 'medication' | 'medicationBag' | 'disease' | 'allergy',
   index: number
-): Promise<PickedImageUpload> {
+): Promise<PickedImageUpload | null> {
   const timestamp = Date.now();
-  const jpegName = `${type}_${timestamp}_${index + 1}.jpg`;
+  const mimeType = supportedImageMimeType(getPickedImageMimeType(asset));
 
-  if (asset.base64 && FileSystem.cacheDirectory) {
-    const jpegUri = `${FileSystem.cacheDirectory}caremate_${jpegName}`;
-    await FileSystem.writeAsStringAsync(jpegUri, asset.base64, {
-      encoding: FileSystem.EncodingType.Base64,
-    });
+  if (mimeType) {
+    const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
 
     return {
-      uri: jpegUri,
-      name: jpegName,
-      mimeType: 'image/jpeg',
+      uri: asset.uri,
+      name: asset.fileName || `${type}_${timestamp}_${index + 1}.${extension}`,
+      mimeType,
     };
   }
 
-  const mimeType = supportedImageMimeType(asset.mimeType) || 'image/jpeg';
-  const extension = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
-
-  return {
-    uri: asset.uri,
-    name: asset.fileName || `${type}_${timestamp}_${index + 1}.${extension}`,
-    mimeType,
-  };
+  return convertPickedImageToJpeg(asset, type, index);
 }
 
 function createMedicationDraftsFromAnalysisEntries(
@@ -633,18 +679,36 @@ export default function GuardianParentInfoScreen() {
       mediaTypes: ['images'],
       allowsMultipleSelection: true,
       quality: 0.8,
-      base64: true,
+      base64: false,
       preferredAssetRepresentationMode:
         ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
     });
 
     if (result.canceled) return;
 
-    const selectedImages = await Promise.all(
+    const normalizedImages = await Promise.all(
       result.assets.map((asset, index) =>
         normalizePickedImageAsset(asset, type, index)
       )
     );
+    const selectedImages = normalizedImages.filter(
+      (image): image is PickedImageUpload => !!image
+    );
+
+    if (selectedImages.length === 0) {
+      Alert.alert(
+        '사진 변환 실패',
+        '선택한 사진을 분석 가능한 형식으로 변환하지 못했습니다. 다른 사진을 선택해 주세요.'
+      );
+      return;
+    }
+
+    if (selectedImages.length < result.assets.length) {
+      Alert.alert(
+        '일부 사진 제외',
+        '분석 가능한 형식으로 변환하지 못한 사진은 제외했습니다.'
+      );
+    }
     const selectedUris = selectedImages.map((image) => image.uri);
 
     if (type === 'medication') {

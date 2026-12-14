@@ -5,9 +5,10 @@ from pydantic import BaseModel, Field
 
 from app.schemas.alerts import AlertItem
 from app.schemas.chat import ChatHistoryItem
+from app.schemas.privacy import SignupConsent
 
 
-class GuardianSignupRequest(BaseModel):
+class GuardianSignupRequest(SignupConsent):
     name: str
     birth: str
     phone: str

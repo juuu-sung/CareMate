@@ -1,3 +1,4 @@
+import { PrivacyControls, DeleteAccount } from '@/components/common/PrivacyControls';
 import { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
@@ -314,6 +315,8 @@ export default function SettingsPage() {
           </View>
         ) : null}
 
+        <PrivacyControls />
+
         <View style={styles.sectionCard}>
           <View style={styles.sectionHeader}>
             <View style={styles.sectionIconWrap}>
@@ -350,7 +353,7 @@ export default function SettingsPage() {
           </TouchableOpacity>
 
           <Text style={styles.helperText}>
-            위치 권한을 허용하면 "주변 병원 찾아줘" 같은 요청에 더 빠르게 답할 수 있습니다.
+            위의 위치 수집과 공유를 켜고 기기 권한을 허용하면 주변 병원을 검색할 수 있습니다.
           </Text>
         </View>
 
@@ -463,6 +466,7 @@ export default function SettingsPage() {
           </TouchableOpacity>
         </View>
 
+        <DeleteAccount />
         <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
           <Text style={styles.backButtonText}>이전으로</Text>
         </TouchableOpacity>

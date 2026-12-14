@@ -10,10 +10,12 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import has_consent, require_consent
+
 logger = logging.getLogger(__name__)
 SEOUL_TZ = ZoneInfo("Asia/Seoul")
 
-MAX_RANGE_DAYS = 90
+MAX_RANGE_DAYS = 180
 
 
 def get_daily_health_analysis(
@@ -26,6 +28,7 @@ def get_daily_health_analysis(
 ) -> dict:
     from app.services.guardian_service import validate_guardian_access
     validate_guardian_access(db, elder_user_id=elder_user_id, link_code=link_code)
+    require_consent(db, elder_user_id, "voice_health")
 
     if end_date < start_date:
         start_date, end_date = end_date, start_date
@@ -92,13 +95,26 @@ def get_utterance_health_analysis(
     elder_user_id: str,
     link_code: str,
     limit: int = 40,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> dict:
     from app.services.guardian_service import validate_guardian_access
     validate_guardian_access(db, elder_user_id=elder_user_id, link_code=link_code)
+    require_consent(db, elder_user_id, "voice_health")
+
+    share_text = has_consent(db, elder_user_id, "conversation_sharing")
+    date_filters = ""
+    params: dict[str, object] = {"elder_user_id": elder_user_id, "limit": limit}
+    if start_date is not None:
+        date_filters += " AND DATE(vu.recorded_at AT TIME ZONE 'Asia/Seoul') >= :start_date"
+        params["start_date"] = start_date
+    if end_date is not None:
+        date_filters += " AND DATE(vu.recorded_at AT TIME ZONE 'Asia/Seoul') <= :end_date"
+        params["end_date"] = end_date
 
     rows = db.execute(
         text(
-            """
+            f"""
             SELECT
                 vu.id,
                 vu.recorded_at,
@@ -113,6 +129,7 @@ def get_utterance_health_analysis(
             FROM voice_utterances vu
             JOIN voice_health_analyses vha ON vha.utterance_id = vu.id
             WHERE vu.elder_user_id = :elder_user_id
+              {date_filters}
               AND (
                 vha.depression_wav_status = 'ok'
                 OR vha.insomnia_wav_status = 'ok'
@@ -123,7 +140,7 @@ def get_utterance_health_analysis(
             LIMIT :limit
             """
         ),
-        {"elder_user_id": elder_user_id, "limit": limit},
+        params,
     ).mappings().all()
 
     items = []
@@ -136,7 +153,7 @@ def get_utterance_health_analysis(
         if not any(v is not None for v in [dep, ins, cog_wav, cog_text]):
             continue
 
-        transcript = row["transcript"] or ""
+        transcript = (row["transcript"] or "") if share_text else ""
         recorded_at = row["recorded_at"]
         items.append(
             {

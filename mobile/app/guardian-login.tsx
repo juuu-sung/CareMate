@@ -64,27 +64,24 @@ export default function GuardianLoginPage() {
         ...(linkCode.trim() ? { link_code: linkCode.trim().toUpperCase() } : {}),
       });
 
-      try {
-        await saveAuthSession(
-          buildGuardianAuthSession({
-            guardianId: result.guardian_id,
-            parentId: result.parent_id,
-            parentName: result.parent_name,
-            parentAge: String(result.parent_age ?? ''),
-            parentGender: result.parent_gender ?? '',
-            linkId: result.link_id,
-            accessToken: result.access_token,
-            medications: result.medications,
-            diseases: result.diseases,
-            allergies: result.allergies,
-            hospital: result.hospital,
-            doctorContact: result.doctor_contact,
-            memo: result.memo,
-          })
-        );
-      } catch (sessionError) {
-        console.log('보호자 로그인 세션 저장 오류:', sessionError);
-      }
+      await saveAuthSession(
+        buildGuardianAuthSession({
+          guardianId: result.guardian_id,
+          parentId: result.parent_id,
+          parentName: result.parent_name,
+          parentAge: String(result.parent_age ?? ''),
+          parentGender: result.parent_gender ?? '',
+          linkId: result.link_id,
+          accessToken: result.access_token,
+          expiresAt: result.expires_at,
+          medications: result.medications,
+          diseases: result.diseases,
+          allergies: result.allergies,
+          hospital: result.hospital,
+          doctorContact: result.doctor_contact,
+          memo: result.memo,
+        })
+      );
 
       router.replace({
         pathname: '/guardian-home',
@@ -148,12 +145,12 @@ export default function GuardianLoginPage() {
           editable={!loading}
         />
 
-        <Text style={styles.label}>기존 계정 연동 코드</Text>
+        <Text style={styles.label}>연동 코드 (기존 계정 전환 또는 재연결)</Text>
         <TextInput
           style={styles.input}
           value={linkCode}
           onChangeText={setLinkCode}
-          placeholder="기존 가입자만 6~8자리 입력"
+          placeholder="평소 로그인 시 비워 두세요"
           placeholderTextColor="#94A3B8"
           autoCapitalize="characters"
           autoCorrect={false}

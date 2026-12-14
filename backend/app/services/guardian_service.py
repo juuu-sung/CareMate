@@ -5,7 +5,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import has_consent, record_consent, require_consent
 from app.models.user import User
+from app.models.privacy import AccessEvent
 from app.models.elder_profile import ElderProfile
 from app.models.guardian_link import GuardianLink
 from app.schemas.alerts import AlertItem
@@ -192,6 +194,7 @@ def get_guardian_dashboard_snapshot(db: Session, elder_user_id: str):
         {"elder_user_id": elder_user_id},
     ).mappings().first()
 
+    share_location = has_consent(db, elder_user_id, "location")
     latest_location = db.execute(
         text(
             """
@@ -203,7 +206,7 @@ def get_guardian_dashboard_snapshot(db: Session, elder_user_id: str):
             """
         ),
         {"elder_user_id": elder_user_id},
-    ).mappings().first()
+    ).mappings().first() if share_location else None
 
     medication_rows = db.execute(
         text(
@@ -254,9 +257,9 @@ def get_guardian_dashboard_snapshot(db: Session, elder_user_id: str):
         {"elder_user_id": elder_user_id},
     ).mappings().first()
 
-    location_monitoring_enabled = bool(
-        care_profile["always_on_location_enabled"]
-    ) if care_profile and care_profile["always_on_location_enabled"] is not None else False
+    location_monitoring_enabled = share_location and (
+        not care_profile or bool(care_profile["always_on_location_enabled"])
+    )
 
     latest_location_captured_at = ""
     latest_location_status = "disabled" if not location_monitoring_enabled else "unavailable"
@@ -316,9 +319,10 @@ def get_guardian_dashboard_snapshot(db: Session, elder_user_id: str):
                 ) AS open_low_alert_count
             FROM alerts
             WHERE senior_user_id = :elder_user_id
+              AND (:share_location OR type NOT IN ('location_stale', 'safety_zone_exit'))
             """
         ),
-        {"elder_user_id": elder_user_id},
+        {"elder_user_id": elder_user_id, "share_location": share_location},
     ).mappings().one()
 
     snapshot = {
@@ -412,6 +416,7 @@ def list_guardian_alerts(
             FROM alerts
             WHERE senior_user_id = :elder_user_id
               AND type <> 'location_request'
+              AND (:share_location OR type NOT IN ('location_stale', 'safety_zone_exit'))
               AND status <> 'resolved'
             ORDER BY
                 CASE WHEN status = 'open' THEN 0 ELSE 1 END,
@@ -419,7 +424,7 @@ def list_guardian_alerts(
             LIMIT :limit
             """
         ),
-        {"elder_user_id": elder_user_id, "limit": limit},
+        {"elder_user_id": elder_user_id, "limit": limit, "share_location": has_consent(db, elder_user_id, "location")},
     ).mappings().all()
 
     return [
@@ -456,11 +461,12 @@ def list_guardian_alert_history(
             FROM alerts
             WHERE senior_user_id = :elder_user_id
               AND type <> 'location_request'
+              AND (:share_location OR type NOT IN ('location_stale', 'safety_zone_exit'))
             ORDER BY created_at DESC
             LIMIT :limit
             """
         ),
-        {"elder_user_id": elder_user_id, "limit": limit},
+        {"elder_user_id": elder_user_id, "limit": limit, "share_location": has_consent(db, elder_user_id, "location")},
     ).mappings().all()
 
     return [
@@ -536,6 +542,8 @@ def update_guardian_alert_for_guardian(
 
     if not row:
         raise ValueError("알림을 찾을 수 없습니다.")
+    if row["type"] in {"location_request", "location_stale", "safety_zone_exit"}:
+        require_consent(db, elder_user_id, "location")
 
     db.commit()
 
@@ -742,6 +750,7 @@ def list_guardian_conversations(
     limit: int = 30,
 ) -> list[dict[str, object]]:
     _get_guardian_link(db, elder_user_id=elder_user_id, link_code=link_code)
+    require_consent(db, elder_user_id, "conversation_sharing")
     items = list_chat_logs_for_elder(
         db,
         senior_user_id=elder_user_id,
@@ -982,6 +991,7 @@ def create_guardian_and_link(db: Session, payload):
     link = (
         db.query(GuardianLink)
         .filter(GuardianLink.link_code == payload.link_code)
+        .with_for_update()
         .first()
     )
     if not link:
@@ -1014,6 +1024,9 @@ def create_guardian_and_link(db: Session, payload):
     if hasattr(link, "status"):
         link.status = "connected"
 
+    record_consent(db, guardian_user_id, "account", payload.account_consent)
+    db.add(AccessEvent(guardian_user_id=guardian_user_id, elder_user_id=parent_user.id,
+                       resource="guardian_signup", allowed=True))
     db.commit()
     db.refresh(new_user)
 
@@ -1038,24 +1051,39 @@ def login_guardian(db: Session, payload: GuardianLoginRequest):
     if not guardian_user:
         raise ValueError("로그인 정보가 올바르지 않습니다.")
 
+    # Serialize concurrent logins so an unlinked account can only claim one code.
+    guardian_user = (db.query(User).filter_by(id=guardian_user.id, role="guardian")
+                     .populate_existing().with_for_update().first())
+    if not guardian_user or (guardian_user.password_hash and
+                             not verify_guardian_password(payload.password, guardian_user.password_hash)):
+        raise ValueError("로그인 정보가 올바르지 않습니다.")
+
     link = (
         db.query(GuardianLink)
         .filter(GuardianLink.guardian_user_id == guardian_user.id)
         .order_by(GuardianLink.created_at.desc())
+        .with_for_update()
         .first()
     )
+    code = (payload.link_code or "").strip().upper()
     if not link:
-        raise ValueError("연동된 부모님 정보를 찾을 수 없습니다.")
-
-    if guardian_user.password_hash:
-        if not verify_guardian_password(payload.password, guardian_user.password_hash):
+        # A closed elder account invalidates the previous link and its sessions.
+        if not guardian_user.password_hash:
             raise ValueError("로그인 정보가 올바르지 않습니다.")
-    else:
-        migration_code = (payload.link_code or "").strip().upper()
-        if not migration_code or migration_code != str(link.link_code).strip().upper():
+        if not code:
+            raise ValueError("연결이 해제되었습니다. 부모님의 새 연동 코드를 입력해 주세요.")
+        link = (db.query(GuardianLink).filter_by(link_code=code, guardian_user_id=None, is_used=False)
+                .with_for_update().first())
+        if not link:
+            raise ValueError("사용할 수 없는 연동 코드입니다.")
+        link.guardian_user_id = guardian_user.id
+        link.is_used = True
+        db.add(AccessEvent(guardian_user_id=guardian_user.id, elder_user_id=link.elder_user_id,
+                           resource="guardian_relink", allowed=True))
+    elif not guardian_user.password_hash:
+        if not code or code != str(link.link_code).strip().upper():
             raise ValueError("기존 계정 보안 전환을 위해 부모님 연동 코드를 입력해 주세요.")
         guardian_user.password_hash = hash_guardian_password(payload.password)
-        db.commit()
 
     parent_user = db.query(User).filter(User.id == link.elder_user_id).first()
     if not parent_user:
@@ -1067,6 +1095,8 @@ def login_guardian(db: Session, payload: GuardianLoginRequest):
         .first()
     )
 
+    db.add(AccessEvent(guardian_user_id=guardian_user.id, elder_user_id=parent_user.id,
+                       resource="guardian_login", allowed=True))
     issued_session = issue_guardian_session(db, link)
 
     return {

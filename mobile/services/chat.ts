@@ -4,6 +4,7 @@ import { File, Paths } from "expo-file-system";
 
 import { apiGet, apiPatch, apiPost, apiPostForm, apiPostRaw } from "@/services/api";
 import { CareMode } from "@/types/care";
+import { ConversationOwner, performChatTurn } from '@/services/chatConversation';
 
 export type ChatRequesterRole = "parent" | "guardian";
 
@@ -13,6 +14,8 @@ export type ChatMessageRequest = {
   context_source: "text";
   client_message_id?: string;
   session_id?: string;
+  proposal_id?: string;
+  proposal_version?: number;
   elder_user_id?: string;
   requester_role?: ChatRequesterRole;
   link_code?: string;
@@ -37,6 +40,8 @@ export type ChatSourceItem = {
 };
 
 export type ChatMessageResponse = {
+  proposal_id?: string | null;
+  proposal_version?: number | null;
   answer: string;
   confirmation_needed: boolean;
   clarification_question: string | null;
@@ -66,6 +71,8 @@ export type ChatSpeechRequest = {
   audioDurationMs?: number;
   clientMessageId?: string;
   sessionId?: string;
+  proposalId?: string;
+  proposalVersion?: number;
   elderUserId?: string;
   requesterRole?: ChatRequesterRole;
   linkCode?: string;
@@ -90,6 +97,8 @@ export type WakeSpeechResponse = {
 };
 
 export type ChatSpeechResponse = {
+  proposal_id?: string | null;
+  proposal_version?: number | null;
   transcript: string;
   stt_confidence: number;
   answer: string;
@@ -229,11 +238,31 @@ export async function getAgentProfile(
   return apiGet(`/elder-profile/agent?elder_user_id=${encodeURIComponent(elderUserId)}`);
 }
 
-export function sendChatMessage(payload: ChatMessageRequest) {
-  return apiPost<ChatMessageResponse>("/chat/message", payload);
+export async function sendChatMessage(payload: ChatMessageRequest) {
+  const owner = { elderUserId: payload.elder_user_id || '', requesterRole: payload.requester_role || 'parent', linkCode: payload.link_code };
+  return (await performChatTurn(owner, {
+    kind: 'text', signature: JSON.stringify([payload.text, payload.mode]), payload,
+  }, sendRawChatTurn)) as ChatMessageResponse;
 }
 
-export function sendChatSpeech(payload: ChatSpeechRequest) {
+export async function sendChatSpeech(payload: ChatSpeechRequest) {
+  const owner = { elderUserId: payload.elderUserId || '', requesterRole: payload.requesterRole || 'parent', linkCode: payload.linkCode };
+  return (await performChatTurn(owner, {
+    kind: 'speech', signature: JSON.stringify([payload.fileUri, payload.mode]), payload,
+  }, sendRawChatTurn)) as ChatSpeechResponse;
+}
+
+export function retryPendingChatTurn(owner: ConversationOwner) {
+  return performChatTurn(owner, null, sendRawChatTurn);
+}
+
+function sendRawChatTurn(kind: 'text' | 'speech', payload: Record<string, unknown>): Promise<ChatMessageResponse | ChatSpeechResponse> {
+  if (kind === 'speech') return sendRawChatSpeech(payload as ChatSpeechRequest);
+  const { link_code, elder_user_id, requester_role, ...body } = payload;
+  return apiPost<ChatMessageResponse>('/chat/message', body);
+}
+
+function sendRawChatSpeech(payload: ChatSpeechRequest) {
   const formData = new FormData();
 
   formData.append(
@@ -259,6 +288,8 @@ export function sendChatSpeech(payload: ChatSpeechRequest) {
   if (payload.sessionId) {
     formData.append("session_id", payload.sessionId);
   }
+  if (payload.proposalId) formData.append('proposal_id', payload.proposalId);
+  if (payload.proposalVersion !== undefined) formData.append('proposal_version', String(payload.proposalVersion));
 
   if (payload.elderUserId) {
     formData.append("elder_user_id", payload.elderUserId);

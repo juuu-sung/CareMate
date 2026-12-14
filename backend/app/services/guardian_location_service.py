@@ -1,6 +1,7 @@
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import require_consent
 from app.models.guardian_link import GuardianLink
 
 
@@ -17,6 +18,7 @@ def get_latest_elder_location(db: Session, elder_user_id: str, link_code: str) -
     if not link or not link.guardian_user_id:
         raise ValueError("연동된 보호자 정보를 찾을 수 없습니다.")
 
+    require_consent(db, elder_user_id, "location")
     row = db.execute(
         text(
             """

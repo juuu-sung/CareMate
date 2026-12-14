@@ -14,6 +14,36 @@ def ccache_enabled?(podfile_properties)
   podfile_properties['apple.ccacheEnabled'] == 'true'
 end
 
+def ensure_expo_modules_jsi_embedded(installer)
+  pods_root = installer.sandbox.root.to_s
+  frameworks_script = File.join(pods_root, 'Target Support Files', 'Pods-CareMate', 'Pods-CareMate-frameworks.sh')
+  framework_line = '  install_framework "${PODS_XCFRAMEWORKS_BUILD_DIR}/ExpoModulesJSI/ExpoModulesJSI.framework"'
+
+  if File.exist?(frameworks_script)
+    script = File.read(frameworks_script)
+    unless script.include?(framework_line.strip)
+      hermes_line = '  install_framework "${PODS_XCFRAMEWORKS_BUILD_DIR}/hermes-engine/Pre-built/hermesvm.framework"'
+      script = script.gsub(hermes_line, "#{hermes_line}\n#{framework_line}")
+      File.write(frameworks_script, script)
+    end
+  end
+
+  project_path = File.join(__dir__, 'CareMate.xcodeproj')
+  return unless File.exist?(project_path)
+
+  project = Xcodeproj::Project.open(project_path)
+  target = project.targets.find { |candidate| candidate.name == 'CareMate' }
+  phase = target&.shell_script_build_phases&.find { |candidate| candidate.name == '[CP] Embed Pods Frameworks' }
+  return unless phase
+
+  input_path = '${PODS_XCFRAMEWORKS_BUILD_DIR}/ExpoModulesJSI/ExpoModulesJSI.framework/ExpoModulesJSI'
+  output_path = '${TARGET_BUILD_DIR}/${FRAMEWORKS_FOLDER_PATH}/ExpoModulesJSI.framework'
+
+  phase.input_paths << input_path unless phase.input_paths.include?(input_path)
+  phase.output_paths << output_path unless phase.output_paths.include?(output_path)
+  project.save
+end
+
 ENV['EX_DEV_CLIENT_NETWORK_INSPECTOR'] ||= podfile_properties['EX_DEV_CLIENT_NETWORK_INSPECTOR']
 ENV['RCT_USE_RN_DEP'] ||= podfile_properties['ios.buildReactNativeFromSource'] == 'true' ? '0' : '1'
 ENV['RCT_USE_PREBUILT_RNCORE'] ||= podfile_properties['ios.buildReactNativeFromSource'] == 'true' ? '0' : '1'
@@ -63,4 +93,8 @@ target 'CareMate' do
       :ccache_enabled => ccache_enabled?(podfile_properties),
     )
   end
+end
+
+post_integrate do |installer|
+  ensure_expo_modules_jsi_embedded(installer)
 end

@@ -3,6 +3,8 @@ from datetime import datetime, timezone
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import require_consent
+from app.models.user import User
 from app.schemas.location import LocationSyncRequest
 from app.services.guardian_alert_service import (
     create_guardian_alert,
@@ -18,6 +20,8 @@ def record_location(
     *,
     elder_user_id: str,
 ) -> dict:
+    db.query(User.id).filter(User.id == elder_user_id).with_for_update().one()
+    require_consent(db, elder_user_id, "location")
     captured_at = datetime.now(timezone.utc)
 
     row = db.execute(
@@ -74,6 +78,7 @@ def record_location(
 
 
 def request_location_refresh(db: Session, *, elder_user_id: str) -> dict:
+    require_consent(db, elder_user_id, "location")
     existing = get_open_guardian_alert(
         db,
         elder_user_id=elder_user_id,
@@ -105,6 +110,7 @@ def request_location_refresh(db: Session, *, elder_user_id: str) -> dict:
 
 
 def get_location_request_status(db: Session, *, elder_user_id: str) -> dict:
+    require_consent(db, elder_user_id, "location")
     existing = get_open_guardian_alert(
         db,
         elder_user_id=elder_user_id,

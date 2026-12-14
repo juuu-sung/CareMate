@@ -51,6 +51,7 @@ type RiskAnalysis = {
 };
 
 type ChartPoint = { label: string; value: number };
+type DateOption = { date: string; utteranceCount: number; hasScore: boolean };
 
 const HIGH_RISK_PATTERNS = [/죽고\s*싶/g, /살기\s*싫/g, /자살/g, /극단/g, /사라지고\s*싶/g, /끝내고\s*싶/g, /희망이\s*없/g, /무가치/g, /더\s*살고\s*싶지/g];
 const MOOD_PATTERNS = [/우울/g, /불안/g, /슬프/g, /눈물/g, /외롭/g, /고독/g, /걱정/g, /허전/g, /쓸쓸/g, /기분이\s*안/g, /마음이\s*힘/g];
@@ -82,6 +83,25 @@ function parseDate(value: string): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+function dateKeyFromDate(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function dateKeyFromValue(value: string | null | undefined) {
+  if (!value) return null;
+  const date = parseDate(value);
+  return date ? dateKeyFromDate(date) : null;
+}
+
+function addDays(date: Date, amount: number) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + amount);
+  return next;
+}
+
 function formatShortDate(dateStr: string) {
   const d = new Date(dateStr + 'T00:00:00');
   return `${d.getMonth() + 1}/${d.getDate()}`;
@@ -97,6 +117,56 @@ function formatDateLabel(value: string) {
   if (same(date, today)) return '오늘';
   if (same(date, yesterday)) return '어제';
   return date.toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' });
+}
+
+function formatDateChipLabel(value: string) {
+  const date = parseDate(value);
+  if (!date) return '-';
+  const label = formatDateLabel(value);
+  if (label === '오늘' || label === '어제') return label;
+  return date.toLocaleDateString('ko-KR', { weekday: 'short' });
+}
+
+function buildDateOptions(
+  healthItems: DailyHealthItem[],
+  utteranceItems: UtteranceHealthItem[],
+): DateOption[] {
+  const byDate = new Map<string, DateOption>();
+  const utteranceCounts = new Map<string, number>();
+  const ensure = (date: string) => {
+    const prev = byDate.get(date);
+    if (prev) return prev;
+    const next = { date, utteranceCount: 0, hasScore: false };
+    byDate.set(date, next);
+    return next;
+  };
+
+  const today = new Date();
+  for (let i = 0; i < 14; i += 1) {
+    ensure(dateKeyFromDate(addDays(today, -i)));
+  }
+
+  healthItems.forEach((item) => {
+    const option = ensure(item.date);
+    option.utteranceCount = Math.max(option.utteranceCount, item.utterance_count || 0);
+    option.hasScore = option.hasScore || item.has_data;
+  });
+
+  utteranceItems.forEach((item) => {
+    const date = dateKeyFromValue(item.recorded_at);
+    if (!date) return;
+    utteranceCounts.set(date, (utteranceCounts.get(date) ?? 0) + 1);
+    ensure(date).hasScore = true;
+  });
+
+  utteranceCounts.forEach((count, date) => {
+    const option = ensure(date);
+    option.utteranceCount = Math.max(option.utteranceCount, count);
+  });
+
+  return Array.from(byDate.values())
+    .sort((a, b) => (parseDate(b.date)?.getTime() ?? 0) - (parseDate(a.date)?.getTime() ?? 0))
+    .slice(0, 30);
 }
 
 // ── 차트 데이터 변환 ────────────────────────────────────
@@ -305,11 +375,16 @@ async function fetchMetricExplanation(
   period: Period,
 ): Promise<string> {
   const key = SCORE_KEY[metric];
+  const utteranceMetricValue = (item: UtteranceHealthItem) => {
+    if (metric !== 'cognitive') return item[key];
+    const values = [item.cognitive_score, item.cognitive_text_score].filter((v): v is number => v !== null);
+    return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+  };
   const sourceItems =
     period === 'daily'
       ? utteranceItems
-          .filter((i) => i[key] !== null)
-          .map((i) => ({ date: i.recorded_at?.slice(0, 10) ?? '', value: i[key] as number }))
+          .map((i) => ({ date: dateKeyFromValue(i.recorded_at) ?? '', value: utteranceMetricValue(i) }))
+          .filter((i): i is { date: string; value: number } => i.value !== null)
       : healthItems
           .filter((i) => i[key] !== null)
           .map((i) => ({ date: i.date, value: i[key] as number }));
@@ -334,6 +409,7 @@ export default function GuardianDepressionRiskScreen() {
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [period, setPeriod] = React.useState<Period>('daily');
+  const [selectedDate, setSelectedDate] = React.useState(() => dateKeyFromDate(new Date()));
 
   const [activeMetric, setActiveMetric] = React.useState<ExplainMetric | null>(null);
   const [explanation, setExplanation] = React.useState('');
@@ -356,23 +432,49 @@ export default function GuardianDepressionRiskScreen() {
 
     try {
       const today = new Date();
-      const endDate = today.toISOString().slice(0, 10);
+      const endDate = dateKeyFromDate(today);
       // 월간 6개월 커버를 위해 180일 범위로 로드
-      const startDate = new Date(today.getTime() - 179 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const startDate = dateKeyFromDate(addDays(today, -179));
 
       const [convRes, healthRes, utteranceRes] = await Promise.allSettled([
         getGuardianConversations(parentId, linkCode, 60),
         getDailyHealthAnalysis(parentId, linkCode, startDate, endDate),
-        getUtteranceHealthAnalysis(parentId, linkCode, 40),
+        getUtteranceHealthAnalysis(parentId, linkCode, { limit: 300, startDate, endDate }),
       ]);
 
-      setDays(convRes.status === 'fulfilled' ? convRes.value.days : []);
-      setHealthItems(healthRes.status === 'fulfilled' ? healthRes.value.items.filter((i) => i.has_data) : []);
-      setUtteranceItems(utteranceRes.status === 'fulfilled' ? utteranceRes.value.items : []);
+      if ([healthRes, utteranceRes].some(result => result.status === 'rejected' && result.reason?.status === 403)) {
+        setDays([]);
+        setHealthItems([]);
+        setUtteranceItems([]);
+        setActiveMetric(null);
+        setExplanation('');
+        setError('부모님이 설정에서 음성 건강 분석과 공유를 켜야 볼 수 있어요.');
+        return;
+      }
+      if (healthRes.status === 'rejected' && utteranceRes.status === 'rejected') {
+        throw new Error('건강 데이터를 불러오지 못했습니다.');
+      }
+      const loadedDays = convRes.status === 'fulfilled' ? convRes.value.days : [];
+      const loadedHealthItems = healthRes.status === 'fulfilled' ? healthRes.value.items.filter((i) => i.has_data) : [];
+      const loadedUtteranceItems = utteranceRes.status === 'fulfilled' ? utteranceRes.value.items : [];
+      const loadedDateOptions = buildDateOptions(loadedHealthItems, loadedUtteranceItems);
+
+      setDays(loadedDays);
+      setHealthItems(loadedHealthItems);
+      setUtteranceItems(loadedUtteranceItems);
+      setSelectedDate((prev) => {
+        const prevOption = loadedDateOptions.find((option) => option.date === prev);
+        if (prevOption?.hasScore) return prev;
+        return loadedDateOptions.find((option) => option.hasScore)?.date ?? prevOption?.date ?? endDate;
+      });
       setError(null);
     } catch {
       setDays([]);
-      setError('우울증 위험 분석을 불러오지 못했어요.');
+      setHealthItems([]);
+      setUtteranceItems([]);
+      setActiveMetric(null);
+      setExplanation('');
+      setError('건강 신호를 불러오지 못했어요.');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -394,34 +496,49 @@ export default function GuardianDepressionRiskScreen() {
     router.push({ pathname: '/guardian-conversations', params: { parentId, parentName, linkCode } });
   }, [linkCode, parentId, parentName, router]);
 
+  const dateOptions = React.useMemo(
+    () => buildDateOptions(healthItems, utteranceItems),
+    [healthItems, utteranceItems],
+  );
+
+  const selectedDateLabel = React.useMemo(
+    () => formatDateLabel(selectedDate),
+    [selectedDate],
+  );
+
+  const selectedDateUtteranceItems = React.useMemo(() => (
+    utteranceItems.filter((item) => dateKeyFromValue(item.recorded_at) === selectedDate)
+  ), [selectedDate, utteranceItems]);
+
+  const selectedDateDailyItem = React.useMemo(() => (
+    healthItems.find((item) => item.date === selectedDate) ?? null
+  ), [healthItems, selectedDate]);
+
+  const currentUtteranceItems = period === 'daily' ? selectedDateUtteranceItems : utteranceItems;
+
   const handleChartPress = React.useCallback(async (metric: ExplainMetric) => {
     setActiveMetric(metric);
     setExplanation('');
     setIsExplaining(true);
     try {
-      const text = await fetchMetricExplanation(metric, healthItems, utteranceItems, parentName, period);
+      const text = await fetchMetricExplanation(metric, healthItems, currentUtteranceItems, parentName, period);
       setExplanation(text);
     } catch {
       setExplanation('설명을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.');
     } finally {
       setIsExplaining(false);
     }
-  }, [healthItems, utteranceItems, parentName, period]);
+  }, [currentUtteranceItems, healthItems, parentName, period]);
 
   const closeModal = React.useCallback(() => {
     setActiveMetric(null);
     setExplanation('');
   }, []);
 
-  const todayUtteranceItems = React.useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    return utteranceItems.filter((item) => item.recorded_at?.slice(0, 10) === todayStr);
-  }, [utteranceItems]);
-
-  const hasAnyData = period === 'daily' ? todayUtteranceItems.length > 0 : healthItems.length > 0;
+  const hasAnyData = period === 'daily' ? selectedDateUtteranceItems.length > 0 : healthItems.length > 0;
 
   const periodHintText: Record<Period, string> = {
-    daily: '오늘 챗봇 사용 1건마다 분석 수치',
+    daily: `${selectedDateLabel} 챗봇 사용 1건마다 분석 수치`,
     weekly: '최근 7일 하루 평균 수치',
     monthly: '최근 6개월 월별 평균 수치',
   };
@@ -454,7 +571,7 @@ export default function GuardianDepressionRiskScreen() {
             <Text style={styles.stateTitle}>{error}</Text>
             <Text style={styles.stateDescription}>잠시 뒤 다시 시도해 주세요.</Text>
           </View>
-        ) : days.length === 0 ? (
+        ) : !days.length && !healthItems.length && !utteranceItems.length ? (
           <View style={styles.centerState}>
             <MaterialCommunityIcons name="message-text-outline" size={30} color="#94A3B8" />
             <Text style={styles.stateTitle}>아직 분석할 대화가 없어요</Text>
@@ -463,7 +580,7 @@ export default function GuardianDepressionRiskScreen() {
         ) : (
           <>
             {/* 전체 위험도 카드 */}
-            <View style={[styles.riskCard, { backgroundColor: riskMeta.background, borderColor: riskMeta.tone }]}>
+            {days.length > 0 && <View style={[styles.riskCard, { backgroundColor: riskMeta.background, borderColor: riskMeta.tone }]}>
               <View style={styles.riskHeader}>
                 <View style={styles.riskIconWrap}>
                   <MaterialCommunityIcons name={riskMeta.icon} size={28} color={riskMeta.tone} />
@@ -478,7 +595,7 @@ export default function GuardianDepressionRiskScreen() {
                 <Text style={styles.scoreUnit}>/ 100</Text>
               </View>
               <Text style={styles.actionText}>{analysis.actionText}</Text>
-            </View>
+            </View>}
 
             {/* 안내 */}
             <View style={styles.noticeCard}>
@@ -502,6 +619,52 @@ export default function GuardianDepressionRiskScreen() {
               ))}
             </View>
 
+            {period === 'daily' && (
+              <View style={styles.dateSelectorCard}>
+                <View style={styles.dateSelectorHeader}>
+                  <View>
+                    <Text style={styles.dateSelectorTitle}>날짜별 보기</Text>
+                    <Text style={styles.dateSelectorSubtitle}>
+                      {selectedDateLabel} · {selectedDateDailyItem?.utterance_count ?? selectedDateUtteranceItems.length}회 분석
+                    </Text>
+                  </View>
+                  <MaterialCommunityIcons name="calendar-month-outline" size={24} color="#05B547" />
+                </View>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.dateChipRow}
+                >
+                  {dateOptions.map((option) => {
+                    const active = option.date === selectedDate;
+                    const count = option.utteranceCount;
+                    return (
+                      <TouchableOpacity
+                        key={option.date}
+                        style={[
+                          styles.dateChip,
+                          active && styles.dateChipActive,
+                          !option.hasScore && styles.dateChipMuted,
+                        ]}
+                        activeOpacity={0.82}
+                        onPress={() => setSelectedDate(option.date)}
+                      >
+                        <Text style={[styles.dateChipDate, active && styles.dateChipDateActive]}>
+                          {formatShortDate(option.date)}
+                        </Text>
+                        <Text style={[styles.dateChipLabel, active && styles.dateChipLabelActive]}>
+                          {formatDateChipLabel(option.date)}
+                        </Text>
+                        <Text style={[styles.dateChipCount, active && styles.dateChipCountActive]}>
+                          {count > 0 ? `${count}회` : '없음'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
+
             <Text style={styles.periodHint}>{periodHintText[period]}</Text>
 
             {/* 막대 그래프 3개 */}
@@ -511,21 +674,21 @@ export default function GuardianDepressionRiskScreen() {
                   metric="depression"
                   period={period}
                   healthItems={healthItems}
-                  utteranceItems={period === 'daily' ? todayUtteranceItems : utteranceItems}
+                  utteranceItems={currentUtteranceItems}
                   onPress={() => { void handleChartPress('depression'); }}
                 />
                 <MetricBarChart
                   metric="insomnia"
                   period={period}
                   healthItems={healthItems}
-                  utteranceItems={period === 'daily' ? todayUtteranceItems : utteranceItems}
+                  utteranceItems={currentUtteranceItems}
                   onPress={() => { void handleChartPress('insomnia'); }}
                 />
                 <MetricBarChart
                   metric="cognitive"
                   period={period}
                   healthItems={healthItems}
-                  utteranceItems={period === 'daily' ? todayUtteranceItems : utteranceItems}
+                  utteranceItems={currentUtteranceItems}
                   onPress={() => { void handleChartPress('cognitive'); }}
                 />
               </>
@@ -533,7 +696,7 @@ export default function GuardianDepressionRiskScreen() {
               <View style={styles.noChartData}>
                 <MaterialCommunityIcons name="chat-outline" size={28} color="#CBD5E1" />
                 <Text style={styles.noChartText}>
-                  {period === 'daily' ? `${parentName}께서 아직 챗봇을 이용하지 않으셨어요` : '이 기간의 건강 데이터가 없어요'}
+                  {period === 'daily' ? `${selectedDateLabel}에는 분석된 음성 대화가 없어요` : '이 기간의 건강 데이터가 없어요'}
                 </Text>
               </View>
             )}
@@ -552,7 +715,7 @@ export default function GuardianDepressionRiskScreen() {
             </View>
 
             {/* 최근 변화 */}
-            <Text style={styles.sectionTitle}>최근 변화</Text>
+            {days.length > 0 && <Text style={styles.sectionTitle}>최근 변화</Text>}
             {analysis.dayRisks.slice(0, 7).map((item) => {
               const dayMeta = item.signals.length > 0 ? item.signals.join(' · ') : '특이 신호 적음';
               const isAttention = item.day.attention_needed || item.score >= 40;
@@ -972,6 +1135,20 @@ const styles = StyleSheet.create({
   periodTabActive: { backgroundColor: '#05B547' },
   periodTabText: { fontSize: 14, fontWeight: '700', color: '#94A3B8' },
   periodTabTextActive: { color: '#FFFFFF' },
+  dateSelectorCard: { backgroundColor: '#FFFFFF', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 14, marginBottom: 10 },
+  dateSelectorHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
+  dateSelectorTitle: { fontSize: 15, fontWeight: '900', color: '#111827' },
+  dateSelectorSubtitle: { marginTop: 3, fontSize: 12, fontWeight: '700', color: '#64748B' },
+  dateChipRow: { gap: 8, paddingRight: 2 },
+  dateChip: { width: 72, minHeight: 82, borderRadius: 16, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC', alignItems: 'center', justifyContent: 'center', paddingVertical: 10 },
+  dateChipActive: { borderColor: '#05B547', backgroundColor: '#ECFDF3' },
+  dateChipMuted: { opacity: 0.62 },
+  dateChipDate: { fontSize: 15, fontWeight: '900', color: '#334155' },
+  dateChipDateActive: { color: '#047857' },
+  dateChipLabel: { marginTop: 4, fontSize: 12, fontWeight: '800', color: '#94A3B8' },
+  dateChipLabelActive: { color: '#059669' },
+  dateChipCount: { marginTop: 6, fontSize: 11, fontWeight: '900', color: '#94A3B8' },
+  dateChipCountActive: { color: '#047857' },
   periodHint: { fontSize: 12, color: '#94A3B8', marginBottom: 14, marginLeft: 2 },
   noChartData: { backgroundColor: '#FFFFFF', borderRadius: 20, paddingVertical: 36, alignItems: 'center', gap: 10, marginBottom: 14 },
   noChartText: { fontSize: 14, color: '#CBD5E1' },

@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.services.privacy_service import sharing_required
 from app.core.database import get_db
 from app.api.deps import get_current_guardian
 from app.schemas.guardian_location import GuardianLatestLocationResponse
@@ -14,6 +15,7 @@ router = APIRouter(
 
 
 @router.get("/latest-location", response_model=GuardianLatestLocationResponse)
+@sharing_required("location")
 def get_latest_location(
     principal: GuardianPrincipal = Depends(get_current_guardian),
     db: Session = Depends(get_db),

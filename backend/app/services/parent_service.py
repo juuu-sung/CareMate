@@ -10,6 +10,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from app.services.privacy_service import record_consent
 from app.models.user import User
 from app.models.elder_profile import ElderProfile
 from app.models.guardian_link import GuardianLink
@@ -159,6 +160,7 @@ def create_parent(db: Session, payload: ParentSignupRequest):
 
     db.add(guardian_link)
 
+    record_consent(db, user_id, "account", payload.account_consent)
     db.commit()
     db.refresh(new_user)
     issued_session = issue_elder_session(db, new_user)

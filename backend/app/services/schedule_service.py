@@ -179,11 +179,15 @@ def create_schedule_from_slots(
     slots: AgentSlots,
     mode: CareMode,
     elder_user_id: str | None = None,
+    *,
+    prepared: ParsedScheduleIntent | None = None,
+    commit: bool = True,
+    send_push: bool = True,
 ) -> dict:
     if not elder_user_id:
         raise ValueError("elder_user_id가 없어 일정을 저장할 수 없습니다.")
 
-    parsed = parse_schedule_intent_from_slots(slots)
+    parsed = prepared or parse_schedule_intent_from_slots(slots)
     if parsed.missing_slots:
         missing_korean = []
         if "date" in parsed.missing_slots:
@@ -252,8 +256,10 @@ def create_schedule_from_slots(
         ),
         severity="low",
         dedupe_minutes=60,
+        send_push=send_push,
     )
-    db.commit()
+    if commit:
+        db.commit()
 
     return {
         "id": created_row["id"],

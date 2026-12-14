@@ -26,6 +26,8 @@ class ChatMessageRequest(BaseModel):
     context_source: Literal["text"] = "text"
     client_message_id: str | None = None
     session_id: str | None = None
+    proposal_id: str | None = None
+    proposal_version: int | None = Field(default=None, ge=1)
     elder_user_id: str | None = Field(default=None, min_length=1)
     requester_role: RequesterRole = "parent"
     link_code: str | None = Field(default=None, min_length=1)
@@ -77,6 +79,8 @@ class ChatResponseBase(BaseModel):
     intent: ChatIntent
     mode: CareMode
     session_id: str | None = None
+    proposal_id: str | None = None
+    proposal_version: int | None = None
     pending_action: str | None = None
     awaiting_confirmation: bool = False
     missing_slots: list[str] = Field(default_factory=list)
@@ -97,6 +101,8 @@ class ChatSpeechRequest(BaseModel):
     audio_duration_ms: int | None = Field(default=None, ge=0)
     client_message_id: str | None = None
     session_id: str | None = None
+    proposal_id: str | None = None
+    proposal_version: int | None = Field(default=None, ge=1)
     elder_user_id: str | None = Field(default=None, min_length=1)
     requester_role: RequesterRole = "parent"
     link_code: str | None = Field(default=None, min_length=1)

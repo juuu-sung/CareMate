@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,7 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Location from 'expo-location';
 import MapView, { Circle, Marker } from 'react-native-maps';
 import { Ionicons, Feather } from '@expo/vector-icons';
@@ -66,7 +66,7 @@ export default function GuardianLocationScreen() {
   const [isSearchingAddress, setIsSearchingAddress] = useState(false);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  useEffect(() => {
+  useFocusEffect(useCallback(() => {
     void loadLocation();
     return () => {
       if (refreshTimerRef.current) {
@@ -74,7 +74,7 @@ export default function GuardianLocationScreen() {
         refreshTimerRef.current = null;
       }
     };
-  }, [elderUserId, linkCode]);
+  }, [elderUserId, linkCode]));
 
   const region = useMemo(() => {
     if (!location || location.status !== 'available' || location.latitude == null || location.longitude == null) {
@@ -242,6 +242,15 @@ export default function GuardianLocationScreen() {
         }));
       }
     } catch (loadError: any) {
+      if (loadError.status === 403 || loadError.status === 401) {
+        setLocation(null);
+        setSafetyZones([]);
+        setMapRegion(null);
+        setDraftCenter(null);
+        setAddressLabel('');
+        setZoneAddress('');
+        setZoneAddressById({});
+      }
       setError(loadError.message || '위치 정보를 불러오지 못했습니다.');
     } finally {
       setLoading(false);
