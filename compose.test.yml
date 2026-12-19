@@ -1,0 +1,17 @@
+# Used only by scripts.verify_backend with a unique Compose project per run.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: caremate_ci
+      POSTGRES_PASSWORD: ${CAREMATE_CI_PASSWORD:?Run python -m scripts.verify_backend}
+      POSTGRES_DB: caremate_test
+    ports:
+      - "127.0.0.1::5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "caremate_ci", "-d", "caremate_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
