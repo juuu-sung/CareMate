@@ -23,6 +23,7 @@ import {
 } from '@/services/medications';
 import {
   getMedicationReminderStatus,
+  disableMedicationReminders,
   scheduleDailyMedicationReminders,
   syncMedicationRemindersIfEnabled,
 } from '@/services/medicationReminders';
@@ -172,57 +173,6 @@ function getEasyMedicationName(
   return getSeniorMedicationPurposeLabel(item, fromSummary);
 }
 
-function extractMedicationNamesFromProfileText(value: string): string[] {
-  const text = String(value || '').trim();
-
-  if (!text) {
-    return [];
-  }
-
-  const medicationSection = extractSection(text, '복용 중인 약');
-  const sourceText = medicationSection || text;
-
-  return sourceText
-    .split('\n')
-    .map((line) =>
-      line
-        .replace(/^\s*[-*•]\s*/, '')
-        .replace(/^\s*\d+[.)]\s*/, '')
-        .replace(/^\[복용 중인 약\]\s*/g, '')
-        .replace(/^복용 중인 약\s*[:：]?\s*/g, '')
-        .trim()
-    )
-    .filter((line) => {
-      if (!line) return false;
-      if (line.includes('확인 불가')) return false;
-      if (line.includes('복용 중인 약')) return false;
-      if (line.includes('쉬운 약 이름')) return false;
-      if (line.includes('복약 안내')) return false;
-      if (line.includes('언제 먹는지')) return false;
-      if (line.includes('하루에')) return false;
-      if (line.includes('한 번에')) return false;
-      if (line.includes('이미지에서')) return false;
-      if (line.includes('개인정보')) return false;
-      if (line.startsWith('[') && line.endsWith(']')) return false;
-      return true;
-    });
-}
-
-function buildMedicationItemsFromProfileText(value: string): MedicationItem[] {
-  const names = extractMedicationNamesFromProfileText(value);
-
-  return names.map((name, index) => {
-    return {
-      id: `profile-medication-${index}`,
-      name,
-      time: '복약 시간 확인 필요',
-      status: 'scheduled',
-      status_label: '먹을 시간',
-      last_recorded_at: null,
-      last_time_scope: null,
-    } as unknown as MedicationItem;
-  });
-}
 function getStatusInfo(status: MedicationItem['status']) {
   if (status === 'taken') {
     return {
@@ -398,10 +348,12 @@ export default function ElderMedicationsScreen() {
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [isSchedulingReminders, setIsSchedulingReminders] = React.useState(false);
   const [savingRecordKey, setSavingRecordKey] = React.useState<string | null>(null);
+  const [remindersEnabled, setRemindersEnabled] = React.useState(false);
   const [reminderStatus, setReminderStatus] = React.useState<string | null>(null);
 
   const refreshReminderStatus = React.useCallback(async () => {
     const status = await getMedicationReminderStatus(elderUserId);
+    setRemindersEnabled(status.enabled);
     setReminderStatus(`${status.statusLabel} · ${status.detail}`);
   }, [elderUserId]);
 
@@ -429,27 +381,21 @@ export default function ElderMedicationsScreen() {
 
       try {
         const [profile, items] = await Promise.all([
-          getElderProfileByUserId(elderUserId),
+          getElderProfileByUserId(elderUserId).catch(() => null),
           getMedications(elderUserId),
         ]);
 
         const profileMedicationText = profile?.medications ?? '';
-        const apiMedicationItems = Array.isArray(items) ? items : [];
-
-        const finalMedicationItems =
-          apiMedicationItems.length > 0
-            ? apiMedicationItems
-            : buildMedicationItemsFromProfileText(profileMedicationText);
-
         setProfileMedicationsText(profileMedicationText);
-        setMedicationItems(finalMedicationItems);
+        setMedicationItems(items);
         setMedicationError(null);
-        setProfileError(null);
-        await syncMedicationRemindersIfEnabled({
-          elderUserId,
-          medications: finalMedicationItems,
-        });
-        await refreshReminderStatus();
+        setProfileError(profile ? null : '약 별칭 정보를 불러오지 못했습니다.');
+        try {
+          await syncMedicationRemindersIfEnabled({ elderUserId });
+          await refreshReminderStatus();
+        } catch {
+          setReminderStatus('알림을 갱신하지 못했어요. 다시 새로고침해 주세요.');
+        }
       } catch (error) {
         console.log('노인 복약 조회 오류:', error);
 
@@ -471,13 +417,13 @@ export default function ElderMedicationsScreen() {
     }, [loadMedicationData])
   );
 
-  const enableMedicationReminders = React.useCallback(async () => {
+  const toggleMedicationReminders = React.useCallback(async () => {
     if (!elderUserId) {
       Alert.alert('알림 설정', '사용자 정보를 찾을 수 없습니다.');
       return;
     }
 
-    if (medicationItems.length === 0) {
+    if (!remindersEnabled && medicationItems.length === 0) {
       Alert.alert('알림 설정', '등록된 약이 없어 알림을 설정할 수 없습니다.');
       return;
     }
@@ -485,10 +431,12 @@ export default function ElderMedicationsScreen() {
     try {
       setIsSchedulingReminders(true);
 
-      const result = await scheduleDailyMedicationReminders({
-        elderUserId,
-        medications: medicationItems,
-      });
+      if (remindersEnabled) {
+        await disableMedicationReminders(elderUserId);
+        await refreshReminderStatus();
+        return;
+      }
+      const result = await scheduleDailyMedicationReminders({ elderUserId });
 
       if (!result.granted) {
         const message =
@@ -503,7 +451,7 @@ export default function ElderMedicationsScreen() {
 
       const message =
         result.scheduledCount > 0
-          ? `매일 복약 시간에 ${result.scheduledCount}개 알림을 드릴게요.`
+          ? '정시에 알리고 기록이 없으면 당일 10분 뒤 한 번 더 알려드려요.'
           : '알림을 설정할 수 있는 복약 시간이 없습니다.';
 
       setReminderStatus(message);
@@ -516,7 +464,7 @@ export default function ElderMedicationsScreen() {
     } finally {
       setIsSchedulingReminders(false);
     }
-  }, [elderUserId, medicationItems, refreshReminderStatus]);
+  }, [elderUserId, medicationItems, refreshReminderStatus, remindersEnabled]);
 
   const doseGroups = React.useMemo(() => {
     return groupMedicationItemsByTime(medicationItems);
@@ -554,6 +502,7 @@ export default function ElderMedicationsScreen() {
         );
       } catch (error) {
         console.log('복약 기록 오류:', error);
+        await loadMedicationData(true);
         Alert.alert('복약 기록 실패', '복약 상태를 기록하지 못했습니다.');
       } finally {
         setSavingRecordKey(null);
@@ -699,7 +648,7 @@ export default function ElderMedicationsScreen() {
           <View style={styles.reminderTextArea}>
             <Text style={styles.reminderTitle}>복약 알림</Text>
             <Text style={styles.reminderDescription}>
-              등록된 약 시간에 매일 알림을 보내드릴게요.
+              등록한 시각에 알리고 기록이 없으면 당일 10분 뒤 한 번 더 알려드려요.
             </Text>
             {reminderStatus ? (
               <Text style={styles.reminderStatus}>{reminderStatus}</Text>
@@ -709,11 +658,11 @@ export default function ElderMedicationsScreen() {
           <TouchableOpacity
             style={[
               styles.reminderButton,
-              (isSchedulingReminders || medicationItems.length === 0) &&
+              (isSchedulingReminders || (!remindersEnabled && medicationItems.length === 0)) &&
                 styles.disabledActionButton,
             ]}
-            onPress={() => void enableMedicationReminders()}
-            disabled={isSchedulingReminders || medicationItems.length === 0}
+            onPress={() => void toggleMedicationReminders()}
+            disabled={isSchedulingReminders || (!remindersEnabled && medicationItems.length === 0)}
             activeOpacity={0.88}
           >
             {isSchedulingReminders ? (
@@ -721,7 +670,7 @@ export default function ElderMedicationsScreen() {
             ) : (
               <Ionicons name="alarm-outline" size={22} color="#FFFFFF" />
             )}
-            <Text style={styles.reminderButtonText}>켜기</Text>
+            <Text style={styles.reminderButtonText}>{remindersEnabled ? '끄기' : '켜기'}</Text>
           </TouchableOpacity>
         </View>
 
@@ -805,7 +754,7 @@ export default function ElderMedicationsScreen() {
               <MaterialCommunityIcons name="pill-off" size={48} color="#FDBA74" />
               <Text style={styles.emptyTitle}>등록된 약이 없습니다</Text>
               <Text style={styles.emptySubText}>
-                보호자가 약 정보를 등록하면 이곳에서 볼 수 있습니다
+                복약 일정을 등록하면 이곳에서 볼 수 있습니다.
               </Text>
             </View>
           ) : (
@@ -908,8 +857,8 @@ export default function ElderMedicationsScreen() {
         >
           <Ionicons name="chatbubble-ellipses-outline" size={42} color="#FFFFFF" />
           <View style={styles.chatGuideTextArea}>
-            <Text style={styles.chatGuideTitle}>약에 대해 물어보기</Text>
-            <Text style={styles.chatGuideSubTitle}>궁금하면 비서에게 물어보세요</Text>
+            <Text style={styles.chatGuideTitle}>복약 일정과 기록 관리</Text>
+            <Text style={styles.chatGuideSubTitle}>“아침 약 먹었어”, “혈압약 시간 바꿔줘”처럼 말씀해 보세요.</Text>
           </View>
         </TouchableOpacity>
       </ScrollView>

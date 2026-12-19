@@ -220,7 +220,7 @@ def get_guardian_dashboard_snapshot(db: Session, elder_user_id: str):
                 SELECT status
                 FROM medication_logs AS ml
                 WHERE ml.senior_user_id = m.senior_user_id
-                  AND ml.medication_name = m.name
+                  AND ml.medication_id = m.id
                   AND DATE(ml.recorded_at AT TIME ZONE 'Asia/Seoul') = DATE(NOW() AT TIME ZONE 'Asia/Seoul')
                 ORDER BY ml.recorded_at DESC
                 LIMIT 1

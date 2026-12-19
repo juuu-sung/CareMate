@@ -35,7 +35,6 @@ import {
 import { getSchedules, ScheduleItem } from '@/services/schedules';
 import { getAgentProfile } from '@/services/chat';
 import { syncMedicationRemindersIfEnabled } from '@/services/medicationReminders';
-import { getElderProfileByUserId } from '@/services/elderProfile';
 import {
   getMedicationTimeLabel,
   getSeniorMedicationPurposeLabel,
@@ -79,74 +78,6 @@ function formatParentDisplayName(value: string) {
   }
 
   return `${name}님`;
-}
-
-function extractSection(summary: string, sectionTitle: string) {
-  const text = String(summary || '').trim();
-
-  if (!text) {
-    return '';
-  }
-
-  const escapedTitle = sectionTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-  const sectionMatch = text.match(
-    new RegExp(`\\[${escapedTitle}\\]([\\s\\S]*?)(?=\\n\\s*\\[|$)`)
-  );
-
-  return sectionMatch?.[1] ?? '';
-}
-
-function extractMedicationNamesFromProfileText(value: string): string[] {
-  const text = String(value || '').trim();
-
-  if (!text) {
-    return [];
-  }
-
-  const medicationSection = extractSection(text, '복용 중인 약');
-  const sourceText = medicationSection || text;
-
-  return sourceText
-    .split('\n')
-    .map((line) =>
-      line
-        .replace(/^\s*[-*•]\s*/, '')
-        .replace(/^\s*\d+[.)]\s*/, '')
-        .replace(/^\[복용 중인 약\]\s*/g, '')
-        .replace(/^복용 중인 약\s*[:：]?\s*/g, '')
-        .trim()
-    )
-    .filter((line) => {
-      if (!line) return false;
-      if (line.includes('확인 불가')) return false;
-      if (line.includes('복용 중인 약')) return false;
-      if (line.includes('쉬운 약 이름')) return false;
-      if (line.includes('복약 안내')) return false;
-      if (line.includes('언제 먹는지')) return false;
-      if (line.includes('하루에')) return false;
-      if (line.includes('한 번에')) return false;
-      if (line.includes('이미지에서')) return false;
-      if (line.includes('개인정보')) return false;
-      if (line.startsWith('[') && line.endsWith(']')) return false;
-      return true;
-    });
-}
-
-function buildFallbackMedicationItemsFromProfileText(value: string): MedicationItem[] {
-  const names = extractMedicationNamesFromProfileText(value);
-
-  return names.map((name, index) => {
-    return {
-      id: `profile-medication-${index}`,
-      name,
-      time: '복약 시간 확인 필요',
-      status: 'scheduled',
-      status_label: '먹을 시간',
-      last_recorded_at: null,
-      last_time_scope: null,
-    } as unknown as MedicationItem;
-  });
 }
 
 export default function HomeScreen() {
@@ -397,24 +328,10 @@ export default function HomeScreen() {
       setIsLoadingMedications(true);
       setMedicationError(null);
 
-      const [items, profile] = await Promise.all([
-        getMedications(elderUserId),
-        getElderProfileByUserId(elderUserId),
-      ]);
-
-      const apiMedicationItems = Array.isArray(items) ? items : [];
-      const profileMedicationText = profile?.medications ?? '';
-
-      const finalMedicationItems =
-        apiMedicationItems.length > 0
-          ? apiMedicationItems
-          : buildFallbackMedicationItemsFromProfileText(profileMedicationText);
-
-      setMedications(finalMedicationItems);
-      await syncMedicationRemindersIfEnabled({
-        elderUserId,
-        medications: finalMedicationItems,
-      });
+      const items = await getMedications(elderUserId);
+      setMedications(items);
+      void syncMedicationRemindersIfEnabled({ elderUserId })
+        .catch(() => console.warn('복약 알림 동기화 실패'));
     } catch (error) {
       console.log('복약 조회 오류:', error);
       setMedications([]);

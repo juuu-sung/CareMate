@@ -30,7 +30,7 @@ class MedicationRecordRequest(BaseModel):
     medication_id: str | None = None
     medication_name: str
     time_scope: str | None = None
-    status: MedicationStatus = "taken"
+    status: Literal["taken", "missed"] = "taken"
 
 
 class MedicationRecordResponse(BaseModel):

@@ -1,3 +1,4 @@
+import { syncMedicationRemindersIfEnabled } from '@/services/medicationReminders';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -220,6 +221,12 @@ export default function ChatPage() {
     return () => { mounted = false; };
   }, [isLoadingElderUserId, elderUserId, requesterRole, isGuardianRequester, linkCode, isVoiceMode]);
 
+  const refreshDoseReminders = (action?: string | null) => {
+    if (isGuardianRequester || !action || !action.includes('medication')) return;
+    void syncMedicationRemindersIfEnabled({ elderUserId })
+      .catch(() => setError('복약 알림 갱신에 실패했어요. 복약 화면에서 새로고침해 주세요.'));
+  };
+
   const handleRetryPendingChat = async () => {
     if (isSending || isUploadingVoice) return;
     setIsSending(true);
@@ -227,6 +234,7 @@ export default function ChatPage() {
     try {
       const response = await retryPendingChatTurn({ elderUserId, requesterRole, linkCode: isGuardianRequester ? linkCode : undefined });
       if (response) {
+        refreshDoseReminders(response.executed_action);
         setSessionId(response.session_id ?? null);
         const message: ChatBubble = { id: `recovered-${Date.now()}`, role: 'assistant',
           text: response.clarification_question || response.answer };
@@ -662,6 +670,7 @@ export default function ChatPage() {
         ...(voiceCoordinates ?? {}),
       });
 
+      refreshDoseReminders(response.executed_action);
       setSessionId(response.session_id ?? null);
       const requestedResultView = isGuardianRequester
         ? resolveGuardianResultViewRequest(response.transcript, pendingGuardianResultView)
@@ -781,6 +790,7 @@ export default function ChatPage() {
         ...(coordinates ?? {}),
       });
 
+      refreshDoseReminders(response.executed_action);
       setSessionId(response.session_id ?? null);
 
       const assistantMessage: ChatBubble = {

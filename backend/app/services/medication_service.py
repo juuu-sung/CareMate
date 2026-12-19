@@ -18,7 +18,7 @@ from app.schemas.medication import (
     MedicationScheduleGridRow,
     MedicationTimeSlotAnalytics,
 )
-from app.services.guardian_alert_service import create_guardian_alert, resolve_guardian_alerts
+from app.services.guardian_alert_service import create_guardian_alert
 from app.services.schedule_service import extract_time_from_text
 
 SEOUL_TZ = timezone(timedelta(hours=9))
@@ -49,8 +49,7 @@ def list_medication_items(db: Session, elder_user_id: str | None = None) -> list
                     name,
                     easy_name,
                     scheduled_time,
-                    TO_CHAR(scheduled_time, 'HH24:MI') AS scheduled_time_text,
-                    COUNT(*) OVER (PARTITION BY senior_user_id, name) AS dose_count
+                    TO_CHAR(scheduled_time, 'HH24:MI') AS scheduled_time_text
                 FROM medications
                 WHERE senior_user_id = :senior_user_id
                   AND active = TRUE
@@ -72,18 +71,9 @@ def list_medication_items(db: Session, elder_user_id: str | None = None) -> list
                 SELECT recorded_at, status, time_scope, source
                 FROM medication_logs AS ml
                 WHERE ml.senior_user_id = m.senior_user_id
-                  AND ml.medication_name = m.name
+                  AND ml.medication_id = CAST(m.id AS uuid)
                   AND DATE(ml.recorded_at AT TIME ZONE 'Asia/Seoul') = DATE(NOW() AT TIME ZONE 'Asia/Seoul')
-                  AND (
-                    ml.time_scope = m.scheduled_time_text
-                    OR (
-                        m.dose_count = 1
-                        AND COALESCE(ml.time_scope, '') IN ('', '지금', '오늘')
-                    )
-                  )
-                ORDER BY
-                    CASE WHEN ml.time_scope = m.scheduled_time_text THEN 0 ELSE 1 END,
-                    ml.recorded_at DESC
+                ORDER BY ml.recorded_at DESC, ml.id DESC
                 LIMIT 1
             ) AS latest_log ON TRUE
             ORDER BY m.scheduled_time ASC
@@ -106,35 +96,6 @@ def list_medication_items(db: Session, elder_user_id: str | None = None) -> list
                 source=row["source"],
             )
             for row in rows
-        ]
-
-    log_rows = db.execute(
-        text(
-            """
-            SELECT medication_name, COALESCE(time_scope, '지금') AS time_scope, status, recorded_at, source
-            FROM medication_logs
-            WHERE senior_user_id = :senior_user_id
-            ORDER BY recorded_at DESC
-            LIMIT 5
-            """
-        ),
-        {"senior_user_id": senior_id},
-    ).mappings().all()
-
-    if log_rows:
-        return [
-            MedicationItem(
-                id=None,
-                name=row["medication_name"],
-                easy_name=None,
-                time=row["time_scope"],
-                status=row["status"],
-                status_label=_format_status_label(row["status"]),
-                last_time_scope=row["time_scope"],
-                last_recorded_at=row["recorded_at"],
-                source=row["source"],
-            )
-            for row in log_rows
         ]
 
     return []
@@ -172,8 +133,7 @@ def get_medication_analytics(
                     name,
                     easy_name,
                     scheduled_time,
-                    TO_CHAR(scheduled_time, 'HH24:MI') AS scheduled_time_text,
-                    COUNT(*) OVER (PARTITION BY senior_user_id, name) AS dose_count
+                    TO_CHAR(scheduled_time, 'HH24:MI') AS scheduled_time_text
                 FROM medications
                 WHERE senior_user_id = :senior_user_id
                   AND active = TRUE
@@ -194,18 +154,9 @@ def get_medication_analytics(
                 SELECT status, recorded_at, source, time_scope
                 FROM medication_logs AS ml
                 WHERE ml.senior_user_id = :senior_user_id
-                  AND ml.medication_name = m.name
+                  AND ml.medication_id = CAST(m.medication_id AS uuid)
                   AND DATE(ml.recorded_at AT TIME ZONE 'Asia/Seoul') = d.date_key
-                  AND (
-                    ml.time_scope = m.scheduled_time_text
-                    OR (
-                        m.dose_count = 1
-                        AND COALESCE(ml.time_scope, '') IN ('', '지금', '오늘')
-                    )
-                  )
-                ORDER BY
-                    CASE WHEN ml.time_scope = m.scheduled_time_text THEN 0 ELSE 1 END,
-                    ml.recorded_at DESC
+                ORDER BY ml.recorded_at DESC, ml.id DESC
                 LIMIT 1
             ) AS latest_log ON TRUE
             ORDER BY d.date_key ASC, m.scheduled_time ASC, m.name ASC
@@ -244,7 +195,10 @@ def create_medication_from_slots(
     db: Session,
     slots: AgentSlots,
     elder_user_id: str | None = None,
-) -> dict[str, str | None]:
+    *,
+    commit: bool = True,
+    preserve_existing: bool = False,
+) -> dict:
     senior_id = elder_user_id or _get_primary_senior_id(db)
     if not senior_id:
         raise ValueError("elder_user_id가 없어 복약을 저장할 수 없습니다.")
@@ -258,14 +212,19 @@ def create_medication_from_slots(
         raise ValueError("등록할 복약 시간이 필요합니다.")
 
     dosage_note = _build_agent_dosage_note(slots.raw_text or slots.content)
+    # Different chat sessions may confirm the same daily reminder concurrently.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+               {"key": f"medication:{senior_id}:{medication_name}:{scheduled_time}"})
     existing = db.execute(
         text(
             """
-            SELECT id
+            SELECT id, active, repeat_daily
             FROM medications
             WHERE senior_user_id = :senior_user_id
+              AND deleted_at IS NULL
               AND name = :name
               AND scheduled_time = CAST(:scheduled_time AS TIME)
+            ORDER BY active DESC, repeat_daily DESC, id
             LIMIT 1
             """
         ),
@@ -275,6 +234,12 @@ def create_medication_from_slots(
             "scheduled_time": scheduled_time,
         },
     ).mappings().first()
+
+    if existing and preserve_existing:
+        result = {"existing": True, "daily": existing["active"] and existing["repeat_daily"]}
+        if commit:
+            db.commit()
+        return result
 
     if existing:
         row = db.execute(
@@ -330,7 +295,8 @@ def create_medication_from_slots(
             },
         ).mappings().one()
 
-    db.commit()
+    if commit:
+        db.commit()
 
     return {
         "id": row["id"],
@@ -339,6 +305,20 @@ def create_medication_from_slots(
         "dosage_note": row["dosage_note"],
         "scheduled_time": row["scheduled_time"],
     }
+
+
+class InvalidMedication(ValueError):
+    pass
+
+
+def latest_dose_log(db: Session, dose_id: str):
+    return db.execute(text("""
+        SELECT id::text AS id, status FROM medication_logs
+        WHERE medication_id = CAST(:id AS uuid)
+          AND (recorded_at AT TIME ZONE 'Asia/Seoul')::date =
+              (clock_timestamp() AT TIME ZONE 'Asia/Seoul')::date
+        ORDER BY recorded_at DESC, id DESC LIMIT 1
+    """), {"id": dose_id}).mappings().first()
 
 
 def record_medication_status(
@@ -350,31 +330,38 @@ def record_medication_status(
     time_scope: str | None = None,
     status: str = "taken",
     source: str = "mobile",
+    commit: bool = True,
 ) -> dict[str, str]:
     senior_id = elder_user_id or _get_primary_senior_id(db)
     resolved_name = medication_name or "약"
     resolved_time_scope = time_scope or "지금"
 
-    if senior_id and medication_id:
-        medication_row = db.execute(
-            text(
-                """
-                SELECT name, TO_CHAR(scheduled_time, 'HH24:MI') AS scheduled_time
-                FROM medications
-                WHERE senior_user_id = :senior_user_id
-                  AND id::text = :medication_id
-                LIMIT 1
-                """
-            ),
-            {
-                "senior_user_id": senior_id,
-                "medication_id": medication_id,
-            },
-        ).mappings().first()
+    if senior_id and medication_id is not None:
+        row = db.execute(text("""
+            SELECT name, to_char(scheduled_time, 'HH24:MI') AS time
+            FROM medications WHERE senior_user_id = :owner AND id::text = :id AND active
+            FOR UPDATE
+        """), {"owner": senior_id, "id": medication_id}).mappings().first()
+        if not row or (time_scope and row["time"] != time_scope):
+            raise InvalidMedication("복약 일정이 바뀌었어요. 새로고침 후 다시 확인해 주세요.")
+        resolved_name, resolved_time_scope = row["name"], row["time"]
+    elif senior_id:
+        # Legacy callers may omit the ID. Link only an unambiguous match.
+        ids = db.scalars(text("""
+            SELECT id::text FROM medications WHERE senior_user_id = :owner AND active
+              AND name = :name AND (:scope IN ('지금', '오늘') OR
+                 to_char(scheduled_time, 'HH24:MI') = :scope)
+            ORDER BY id FOR UPDATE
+        """), {"owner": senior_id, "name": resolved_name, "scope": resolved_time_scope}).all()
+        medication_id = ids[0] if len(ids) == 1 else None
 
-        if medication_row:
-            resolved_name = medication_row["name"]
-            resolved_time_scope = time_scope or medication_row["scheduled_time"]
+    if medication_id:
+        previous = latest_dose_log(db, medication_id)
+        if previous and previous["status"] == status:
+            if commit:
+                db.commit()
+            return {"medication_name": resolved_name, "time_scope": resolved_time_scope,
+                    "status": status, "status_label": _format_status_label(status)}
 
     if not senior_id:
         return {
@@ -388,6 +375,7 @@ def record_medication_status(
         text(
             """
             INSERT INTO medication_logs (
+                medication_id, recorded_at,
                 senior_user_id,
                 medication_name,
                 time_scope,
@@ -395,6 +383,7 @@ def record_medication_status(
                 source
             )
             VALUES (
+                CAST(:medication_id AS uuid), clock_timestamp(),
                 :senior_user_id,
                 :medication_name,
                 :time_scope,
@@ -405,6 +394,7 @@ def record_medication_status(
         ),
         {
             "senior_user_id": senior_id,
+            "medication_id": medication_id,
             "medication_name": resolved_name,
             "time_scope": resolved_time_scope,
             "status": status,
@@ -420,14 +410,20 @@ def record_medication_status(
             message=f"{resolved_time_scope} {resolved_name} 복약 누락이 기록되었어요.",
             severity="high",
             dedupe_minutes=180,
+            send_push=commit,
         )
     elif status == "taken":
-        resolve_guardian_alerts(
-            db,
-            elder_user_id=senior_id,
-            alert_type="medication_missed",
-        )
-    db.commit()
+        db.execute(text("""
+            UPDATE alerts SET status = 'resolved'
+            WHERE senior_user_id = :owner AND type = 'medication_missed'
+              AND status <> 'resolved' AND message IN (:missed, :check)
+              AND (created_at AT TIME ZONE 'Asia/Seoul')::date =
+                  (clock_timestamp() AT TIME ZONE 'Asia/Seoul')::date
+        """), {"owner": senior_id,
+               "missed": f"{resolved_time_scope} {resolved_name} 복약 누락이 기록되었어요.",
+               "check": f"{resolved_time_scope} {resolved_name} 복약 확인이 필요해요."})
+    if commit:
+        db.commit()
 
     return {
         "medication_name": resolved_name,

@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     TTS_INSTRUCTIONS: str | None = None
     AGENT_SESSION_TTL_MINUTES: int = 15
     LANGGRAPH_SCHEDULE_ENABLED: bool = False
+    LANGGRAPH_MEDICATION_ENABLED: bool = False
     LANGGRAPH_SCHEDULE_ACCEPT_NEW: bool = True
     ALERT_SWEEP_TOKEN: str | None = None
     GUARDIAN_SESSION_TTL_MINUTES: int = 1440

@@ -1,4 +1,4 @@
-"""Postgres-backed adapter for the existing chat contract (schedule pilot only)."""
+"""Postgres-backed adapter for the existing chat contract (schedules and daily medication)."""
 from __future__ import annotations
 
 import hashlib
@@ -16,7 +16,10 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.schemas.agent import AgentPlan, AgentSlots
-from app.services.schedule_graph import build_schedule_graph, is_schedule_approval, state_to_plan
+from app.services import medication_actions as doses
+from app.services.medication_graph import LIMIT, medication_slots
+from app.services.medication_service import create_medication_from_slots
+from app.services.schedule_graph import build_schedule_graph, is_schedule_approval, is_schedule_cancel, state_to_plan
 from app.services.schedule_service import ParsedScheduleIntent, create_schedule_from_slots
 
 
@@ -72,17 +75,29 @@ def execute_schedule_once(engine, elder_user_id: str, mode: str, proposal: dict,
             return previous["result"]
         if datetime.now(timezone.utc) >= datetime.fromisoformat(expires_at):
             return {"expired": True}
-        result = create_schedule_from_slots(
-            db, AgentSlots(), mode, elder_user_id,
-            prepared=ParsedScheduleIntent(raw_text="", missing_slots=[], **proposal),
-            commit=False, send_push=False,
-        )
+        action = proposal.get("action")
+        if action in doses.ACTIONS:
+            result = doses.execute_action(db, elder_user_id, proposal)
+        elif action == "create_medication":
+            result = create_medication_from_slots(
+                db, AgentSlots(medication_name=proposal["medication_name"], time=proposal["time"]),
+                elder_user_id, commit=False, preserve_existing=True,
+            )
+        else:
+            result = create_schedule_from_slots(
+                db, AgentSlots(), mode, elder_user_id,
+                prepared=ParsedScheduleIntent(raw_text="", missing_slots=[], **proposal),
+                commit=False, send_push=False,
+            )
         db.execute(text("""
             INSERT INTO schedule_graph_executions (execution_id, elder_user_id, proposal, result)
             VALUES (:id, :elder, CAST(:proposal AS jsonb), CAST(:result AS jsonb))
         """), {"id": execution_id, "elder": elder_user_id,
                "proposal": json.dumps(proposal, ensure_ascii=False),
                "result": json.dumps(result, ensure_ascii=False, default=str)})
+        if action in doses.ACTIONS or action == "create_medication":
+            # Only calendar events enter the schedule outbox.
+            return result
         db.execute(text("""
             INSERT INTO schedule_graph_outbox (execution_id, elder_user_id, message)
             VALUES (:id, :elder, :message)
@@ -115,6 +130,11 @@ def handle_schedule_graph(db: Session, *, session_id: str, text_value: str, mode
                                   proposal_id, proposal_version, make_plan, source_fingerprint)
         finally:
             conn.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (lock_key,))
+
+
+def _no_change(message):
+    return AgentPlan(action="general_support", intent="general_support", executed_action="general_support",
+                     clarification_question=message)
 
 
 def _handle_locked(conn, engine, owner, session_id, text_value, mode, elder_user_id,
@@ -157,19 +177,42 @@ def _handle_locked(conn, engine, owner, session_id, text_value, mode, elder_user
             return state_to_plan(snapshot.values)
         if not settings.LANGGRAPH_SCHEDULE_ACCEPT_NEW:
             return None
-        candidate = make_plan()
-        if candidate.action != "create_schedule":
+        enabled = settings.LANGGRAPH_MEDICATION_ENABLED
+        action = doses.detect_action(text_value, conn, elder_user_id) if enabled else None
+        if action == "lookup_medication":
+            return AgentPlan(action="lookup_medication", intent="medication_lookup")
+        candidate = None if action else make_plan()
+        if action:
+            if action not in doses.ACTIONS or requester_role != "parent" or not elder_user_id:
+                return _no_change(doses.LIMIT)
+            slots = doses.start_action(conn, elder_user_id, action, text_value)
+            if not slots:
+                return _no_change("일치하는 복약 일정이 없어요. 등록된 이름과 기존 시각을 확인해 주세요.")
+        elif enabled and candidate.action in doses.ACTIONS:
+            # A classifier alone may not authorize a medication mutation.
+            return _no_change(doses.LIMIT)
+        elif candidate.action == "create_medication" and enabled:
+            slots = medication_slots(text_value)
+            if is_schedule_cancel(text_value):
+                return AgentPlan(action="general_support", intent="general_support",
+                                 executed_action="general_support", clarification_question="복약 일정을 등록하지 않았어요.")
+            if slots is None:
+                return AgentPlan(action="general_support", intent="general_support",
+                                 executed_action="general_support", clarification_question=LIMIT)
+        elif candidate.action == "create_schedule":
+            slots = candidate.slots.model_dump()
+        else:
             return candidate
         if not elder_user_id:
-            raise ValueError("일정을 등록할 대상자 정보가 필요합니다.")
+            raise ValueError("등록할 대상자 정보가 필요합니다.")
         config["configurable"]["thread_id"] = str(uuid4())
         graph_input = {"kind": "start", "data": {
-            "slots": candidate.slots.model_dump(), "proposal_id": str(uuid4()),
+            "action": action or candidate.action, "slots": slots, "proposal_id": str(uuid4()),
             "proposal_version": 0, "last_request_id": request_id,
             "result": {}, "reply": {},
         }}
     if not request_id:
-        raise ValueError("일정 요청을 안전하게 처리하려면 client_message_id가 필요합니다.")
+        raise ValueError("등록 요청을 안전하게 처리하려면 client_message_id가 필요합니다.")
     if not receipt:
         with conn.transaction():
             conn.execute("""INSERT INTO schedule_graph_sessions

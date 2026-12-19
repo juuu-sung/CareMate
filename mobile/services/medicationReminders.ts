@@ -3,7 +3,8 @@ import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import * as FileSystem from 'expo-file-system/legacy';
 
-import type { MedicationItem } from '@/services/medications';
+import { planMedicationReminders } from './medicationReminderPlan';
+import { getMedications, type MedicationItem } from '@/services/medications';
 
 const MEDICATION_CHANNEL_ID = 'caremate-medication-reminders';
 const MEDICATION_REMINDER_KIND = 'caremate-medication-reminder';
@@ -14,10 +15,6 @@ const REMINDER_STATE_FILE_URI = FileSystem.documentDirectory
 type MedicationReminderState = {
   enabledElderUserIds: string[];
 };
-
-function getMedicationDisplayName(medication: MedicationItem) {
-  return medication.easy_name?.trim() || '약';
-}
 
 export type MedicationReminderStatus = {
   isDevice: boolean;
@@ -113,23 +110,6 @@ export async function isMedicationReminderEnabled(elderUserId: string) {
   return state.enabledElderUserIds.includes(elderUserId);
 }
 
-function parseMedicationTime(value: string) {
-  const match = String(value || '').match(/^(\d{1,2}):(\d{2})$/);
-
-  if (!match) {
-    return null;
-  }
-
-  const hour = Number(match[1]);
-  const minute = Number(match[2]);
-
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
-    return null;
-  }
-
-  return { hour, minute };
-}
-
 async function ensureReminderChannel() {
   if (Platform.OS !== 'android') {
     return;
@@ -147,7 +127,6 @@ async function ensureNotificationPermission() {
   const current = await Notifications.getPermissionsAsync();
 
   if (allowsNotifications(current)) {
-    await ensureReminderChannel();
     return true;
   }
 
@@ -163,7 +142,6 @@ async function ensureNotificationPermission() {
     return false;
   }
 
-  await ensureReminderChannel();
   return true;
 }
 
@@ -191,83 +169,105 @@ async function cancelExistingMedicationReminders(elderUserId?: string) {
   );
 }
 
-export async function scheduleDailyMedicationReminders({
-  elderUserId,
-  medications,
-}: {
-  elderUserId: string;
-  medications: MedicationItem[];
-}) {
-  if (!isPhysicalNotificationDevice()) {
-    await setMedicationReminderEnabled(elderUserId, false);
-    return { granted: false, scheduledCount: 0, isSimulator: true };
-  }
+// Serialize OS mutations. A late fetch from an old session cannot replace a new user's queue.
+let owner: string | null = null;
+let pending = Promise.resolve();
 
-  const granted = await ensureNotificationPermission();
+function enqueue<T>(work: () => Promise<T>) {
+  const job = pending.then(work);
+  pending = job.then(() => {}, () => {});
+  return job;
+}
 
-  if (!granted) {
-    await setMedicationReminderEnabled(elderUserId, false);
-    return { granted: false, scheduledCount: 0 };
-  }
-
-  await cancelExistingMedicationReminders(elderUserId);
-
-  let scheduledCount = 0;
-
-  for (const medication of medications) {
-    const time = parseMedicationTime(medication.time);
-
-    if (!time) {
-      continue;
+async function reconcile(elderUserId: string, medications: MedicationItem[]) {
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  const existing = scheduled.filter((item) => item.content.data?.kind === MEDICATION_REMINDER_KIND);
+  const available = 64 - (scheduled.length - existing.length);
+  const now = Date.now();
+  const plan = planMedicationReminders(medications, now, available, new Date(now).getTimezoneOffset() === -540);
+  const desired = new Map(plan.map((event) => [
+    ['dose', elderUserId, event.daily ? 'daily' : event.at, event.time, Number(event.followUp)].join('-'), event,
+  ]));
+  for (const item of existing) {
+    if (!desired.delete(item.identifier)) {
+      await Notifications.cancelScheduledNotificationAsync(item.identifier);
     }
-
+  }
+  for (const [identifier, event] of desired) {
+    if (owner !== elderUserId || event.at <= Date.now()) continue;
     await Notifications.scheduleNotificationAsync({
+      identifier,
       content: {
-        title: '복약 시간입니다',
-        body: `${getMedicationDisplayName(medication)} 드실 시간이에요.`,
+        title: event.followUp ? '복약 기록을 다시 확인해 주세요' : '복약 일정 알림',
+        body: '앱에서 복용 여부를 확인하고 기록해 주세요.',
         sound: true,
-        data: {
-          kind: MEDICATION_REMINDER_KIND,
-          elderUserId,
-          medicationId: medication.id ?? '',
-          medicationName: medication.name,
-          timeScope: medication.time,
-        },
+        data: { kind: MEDICATION_REMINDER_KIND, elderUserId, timeScope: event.time },
       },
-      trigger: {
+      trigger: event.daily ? {
         type: Notifications.SchedulableTriggerInputTypes.DAILY,
-        hour: time.hour,
-        minute: time.minute,
+        hour: new Date(event.at).getHours(),
+        minute: new Date(event.at).getMinutes(),
+        channelId: MEDICATION_CHANNEL_ID,
+      } : {
+        type: Notifications.SchedulableTriggerInputTypes.DATE,
+        date: new Date(event.at),
         channelId: MEDICATION_CHANNEL_ID,
       },
     });
-
-    scheduledCount += 1;
   }
-
-  await setMedicationReminderEnabled(elderUserId, true);
-
-  return { granted: true, scheduledCount };
+  return plan.length;
 }
 
-export async function syncMedicationRemindersIfEnabled({
-  elderUserId,
-  medications,
-}: {
-  elderUserId: string;
-  medications: MedicationItem[];
-}) {
-  if (!elderUserId) {
-    return { skipped: true, reason: 'missing_elder_user_id' as const };
-  }
+export function changeMedicationReminderOwner(next: string | null) {
+  owner = next;
+  return enqueue(async () => {
+    const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+    for (const item of scheduled) {
+      const data = item.content.data;
+      if (data?.kind === MEDICATION_REMINDER_KIND && (!next || data.elderUserId !== next)) {
+        await Notifications.cancelScheduledNotificationAsync(item.identifier);
+      }
+    }
+  });
+}
 
-  const enabled = await isMedicationReminderEnabled(elderUserId);
+export function disableMedicationReminders(elderUserId: string) {
+  return enqueue(async () => {
+    await setMedicationReminderEnabled(elderUserId, false);
+    await cancelExistingMedicationReminders(elderUserId);
+  });
+}
 
-  if (!enabled) {
-    return { skipped: true, reason: 'disabled' as const };
-  }
+export function scheduleDailyMedicationReminders({ elderUserId }: { elderUserId: string }) {
+  return enqueue(async () => {
+    if (!elderUserId || elderUserId !== owner || !isPhysicalNotificationDevice()) {
+      return { granted: false, scheduledCount: 0, isSimulator: !isPhysicalNotificationDevice() };
+    }
+    await ensureReminderChannel();
+    if (!(await ensureNotificationPermission())) {
+      await cancelExistingMedicationReminders(elderUserId);
+      return { granted: false, scheduledCount: 0 };
+    }
+    const items = await getMedications(elderUserId);
+    if (owner !== elderUserId) return { granted: false, scheduledCount: 0 };
+    await setMedicationReminderEnabled(elderUserId, true);
+    return { granted: true, scheduledCount: await reconcile(elderUserId, items) };
+  });
+}
 
-  return scheduleDailyMedicationReminders({ elderUserId, medications });
+// Background refreshes never request permission. Always use a fresh server snapshot.
+export function syncMedicationRemindersIfEnabled({ elderUserId }: { elderUserId: string }) {
+  return enqueue(async () => {
+    if (!elderUserId || owner !== elderUserId || !isPhysicalNotificationDevice()) return;
+    if (!(await isMedicationReminderEnabled(elderUserId)) ||
+        !allowsNotifications(await Notifications.getPermissionsAsync())) {
+      await cancelExistingMedicationReminders(elderUserId);
+      return;
+    }
+    await ensureReminderChannel();
+    const items = await getMedications(elderUserId);
+    if (owner === elderUserId) await reconcile(elderUserId, items);
+  });
 }
 
 export async function getMedicationReminderStatus(
@@ -321,7 +321,7 @@ export async function getMedicationReminderStatus(
       permissionGranted,
       scheduledCount,
       statusLabel: '켜짐',
-      detail: `현재 ${scheduledCount}개의 복약 알림이 예약되어 있습니다.`,
+      detail: `기기에 알림 ${scheduledCount}건이 예약되어 있어요. 앱을 열면 다음 알림이 추가돼요.`,
     };
   }
 
@@ -331,7 +331,7 @@ export async function getMedicationReminderStatus(
       enabled,
       permissionGranted,
       scheduledCount,
-      statusLabel: '재동기화 필요',
+      statusLabel: '예약 없음',
       detail: '알림은 켜져 있지만 예약된 약 시간이 없습니다.',
     };
   }

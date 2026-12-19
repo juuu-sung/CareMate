@@ -165,11 +165,12 @@ def test_push_failure_retries_outbox_without_repeating_schedule(context, monkeyp
 def client(context, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from app.api.routers import chat
+    from app.api.routers import chat, medication
     from app.core.database import get_db
     from app.services import llm_service
     app = FastAPI()
     app.include_router(chat.router, prefix="/chat")
+    app.include_router(medication.router, prefix="/medications")
     def database():
         with Session(context[0]) as db:
             yield db
@@ -225,3 +226,227 @@ def test_speech_api_resume_reuses_original_transcript(context, client, monkeypat
     mismatch = client.post("/chat/speech", data=approval, files={"audio_file": ("different.m4a", b"different", "audio/m4a")})
     assert mismatch.status_code == 400
     assert count_schedules(context) == 1
+
+
+def test_medication_text_api_replays_exact_approval_without_calendar_event(context, client, monkeypatch):
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", True)
+    def turn(value, request, prior=None):
+        data = {"text": value, "session_id": context[2], "client_message_id": request}
+        if prior:
+            data.update(proposal_id=prior["proposal_id"], proposal_version=prior["proposal_version"])
+        response = client.post("/chat/message", json=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    initial = turn("혈압약 매일 아침에 먹는 거 등록해 줘", "start")
+    assert initial["missing_slots"] == ["time"] and initial["proposal_id"]
+    draft = turn("8시", "time", initial)
+    assert draft["awaiting_confirmation"] and "08:00" in draft["clarification_question"]
+    edit = turn("저녁 7시로 변경해줘", "edit", draft)
+    assert edit["proposal_version"] > draft["proposal_version"]
+    assert turn("네", "old", draft)["awaiting_confirmation"]
+    with context[0].connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM medications WHERE senior_user_id=:u"), {"u": context[1]}) == 0
+    for _ in range(2):
+        assert turn("네", "approve", edit)["executed_action"] == "create_medication"
+    with context[0].connect() as db:
+        assert db.execute(text("""SELECT name, to_char(scheduled_time,'HH24:MI'), dosage_note, repeat_daily
+            FROM medications WHERE senior_user_id=:u"""), {"u": context[1]}).all() == [("혈압약", "19:00", None, True)]
+        for table in ("schedule_graph_outbox", "medication_logs"):
+            column = "elder_user_id" if table == "schedule_graph_outbox" else "senior_user_id"
+            assert db.scalar(text(f"SELECT count(*) FROM {table} WHERE {column}=:u"), {"u": context[1]}) == 0
+    assert count_schedules(context) == 0
+
+
+def test_medication_confirmations_across_sessions_preserve_existing_record(context, monkeypatch):
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", True)
+    def make_plan():
+        return AgentPlan(action="create_medication", intent="medication_lookup")
+    def register(i):
+        other = (*context[:2], context[2] + str(i))
+        draft = send(other, "혈압약 매일 오전 8시 등록해줘", "start", make_plan=make_plan)
+        return send(other, "네", "approve", draft, make_plan=make_plan)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        plans = list(pool.map(register, range(2)))
+    assert sorted(p.executed_action for p in plans) == ["create_medication", "general_support"]
+    with context[0].begin() as db:
+        assert db.execute(text("""UPDATE medications SET active=false, dosage_note='keep'
+                                  WHERE senior_user_id=:u"""), {"u": context[1]}).rowcount == 1
+    assert register(3).executed_action == "general_support"
+    with context[0].connect() as db:
+        assert db.execute(text("SELECT active, dosage_note FROM medications WHERE senior_user_id=:u"),
+                          {"u": context[1]}).all() == [(False, "keep")]
+
+
+def test_medication_speech_reuses_transcript_and_recovers_after_commit(context, client, monkeypatch):
+    from app.services import llm_service
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", True)
+    transcript = iter(["매일 저녁 8시 혈압약 등록해줘", "네",
+                       "혈압약 저녁 9시로 변경해 줘", "네", "혈압약 안 먹었어요", "네",
+                       "혈압약 먹었어요", "네", "혈압약 삭제해 줘", "네"])
+    monkeypatch.setattr(llm_service, "_build_transcript", lambda **kwargs: next(transcript))
+
+    def speech(key, prior=None):
+        data = {"session_id": context[2], "client_message_id": key, "audio_duration_ms": "3000"}
+        if prior:
+            data.update(proposal_id=prior["proposal_id"], proposal_version=prior["proposal_version"])
+        response = client.post("/chat/speech", data=data, files={"audio_file": ("clip.m4a", key.encode(), "audio/m4a")})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    draft = speech("start")
+    assert "20:00" in draft["clarification_question"]
+    original = service.execute_schedule_once
+    def crash(*args):
+        original(*args)
+        raise RuntimeError("lost medication response")
+    monkeypatch.setattr(service, "execute_schedule_once", crash)
+    with pytest.raises(RuntimeError, match="lost medication response"):
+        speech("approve", draft)
+    monkeypatch.setattr(service, "execute_schedule_once", original)
+    assert speech("approve", draft)["executed_action"] == "create_medication"
+    with context[0].connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM medications WHERE senior_user_id=:u"), {"u": context[1]}) == 1
+
+    for action in ("update_medication", "mark_medication_missed", "mark_medication_taken", "delete_medication"):
+        draft = speech(action)
+        assert draft["pending_action"] == action and draft["awaiting_confirmation"]
+        for _ in range(2):
+            assert speech("approve-" + action, draft)["executed_action"] == action
+    assert client.get("/medications").json()["items"] == []
+    with context[0].connect() as db:
+        assert db.execute(text("""SELECT time_scope, status FROM medication_logs
+            WHERE senior_user_id=:u ORDER BY recorded_at"""), {"u": context[1]}).all() == [
+                ("21:00", "missed"), ("21:00", "taken")]
+
+
+def test_medication_pilot_off_preserves_legacy_plan(context, monkeypatch):
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", False)
+    plan = AgentPlan(action="create_medication", intent="medication_lookup", pending_action="create_medication")
+    assert send(context, "혈압약 등록", "start", make_plan=lambda: plan) == plan
+
+
+@pytest.fixture
+def dose(context, client, monkeypatch):
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", True)
+    with context[0].begin() as db:
+        db.execute(text("""INSERT INTO medications(senior_user_id,name,scheduled_time)
+                           VALUES (:u,'혈압약','08:00')"""), {"u": context[1]})
+
+    def turn(value, prior=None, key=None):
+        data = {"text": value, "session_id": context[2], "client_message_id": key or uuid4().hex}
+        if prior:
+            data.update(proposal_id=prior["proposal_id"], proposal_version=prior["proposal_version"])
+        response = client.post("/chat/message", json=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+    return turn
+
+
+def test_dose_history_survives_edit_and_delete(context, client, dose):
+    missed = dose("오늘 혈압약 안 먹었어")
+    assert missed["pending_action"] == "mark_medication_missed"
+    assert client.get("/medications").json()["items"][0]["status"] == "scheduled"
+    for _ in range(2):
+        assert dose("네", missed, "repeat")["executed_action"] == "mark_medication_missed"
+    assert client.get("/medications").json()["items"][0]["status"] == "missed"
+    taken = dose("아침 혈압약 먹었어")
+    assert "미복약" in taken["clarification_question"]
+    assert dose("네", taken)["executed_action"] == "mark_medication_taken"
+    duplicate = dose("혈압약 복용 완료")
+    assert dose("네", duplicate)["executed_action"] == "general_support"
+    edit = dose("혈압약 시간 바꿔줘")
+    assert edit["missing_slots"] == ["time"]
+    edit = dose("7시", edit)
+    final = dose("저녁", edit)
+    assert "19:00" in final["clarification_question"]
+    assert dose("네", edit)["awaiting_confirmation"]
+    assert dose("네", final)["executed_action"] == "update_medication"
+    item, = client.get("/medications").json()["items"]
+    assert (item["time"], item["status"]) == ("19:00", "taken")
+    assert client.get("/medications/analytics?days=1").json()["summary"]["taken_count"] == 1
+    assert dose("취소", dose("혈압약 삭제해줘"))["executed_action"] == "general_support"
+    assert dose("네", dose("혈압약 일정 삭제해줘"))["executed_action"] == "delete_medication"
+    assert client.get("/medications").json()["items"] == []
+    body = {"medication_id": item["id"], "medication_name": "혈압약", "time_scope": item["time"]}
+    assert client.post("/medications/record", json=body).status_code == 409
+    with context[0].connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM medication_logs WHERE senior_user_id=:u"),
+                         {"u": context[1]}) == 2
+    assert count_schedules(context) == 0
+
+
+def test_dose_disambiguation_and_collision(context, client, dose):
+    with context[0].begin() as db:
+        db.execute(text("""INSERT INTO medications(senior_user_id,name,scheduled_time)
+                           VALUES (:u,'혈압약','19:00')"""), {"u": context[1]})
+    choose = dose("혈압약 먹었어")
+    assert not choose["awaiting_confirmation"] and choose["missing_slots"]
+    assert dose("네", choose)["missing_slots"]
+    confirm = dose("저녁", choose)
+    assert "19:00" in confirm["clarification_question"]
+    assert dose("네", confirm)["executed_action"] == "mark_medication_taken"
+    assert [item["status"] for item in client.get("/medications").json()["items"]] == ["scheduled", "taken"]
+    change = dose("혈압약 오전 8시를 오후 7시로 변경해줘")
+    assert change["awaiting_confirmation"]
+    assert dose("네", change)["executed_action"] == "general_support"
+    change = dose("아침 혈압약 오전 9시로 바꿔 줘")
+    assert dose("네", change)["executed_action"] == "update_medication"
+
+
+def test_dose_concurrent_mobile_write_invalidates_confirmation(context, client, dose):
+    item, = client.get("/medications").json()["items"]
+    before = dose("오늘 혈압약 못 먹었어요")
+    body = {"medication_id": item["id"], "medication_name": item["name"], "time_scope": "08:00"}
+    for _ in range(2):
+        assert client.post("/medications/record", json=body).status_code == 200
+    assert dose("네", before)["executed_action"] == "general_support"
+    pending = dose("혈압약 삭제")
+    with context[0].begin() as db:
+        db.execute(text("UPDATE medications SET scheduled_time='08:30' WHERE senior_user_id=:u"),
+                   {"u": context[1]})
+        assert db.scalar(text("SELECT count(*) FROM medication_logs WHERE senior_user_id=:u"),
+                         {"u": context[1]}) == 1
+    assert dose("네", pending)["executed_action"] == "general_support"
+    assert client.post("/medications/record", json=body).status_code == 409
+    assert client.get("/medications").json()["items"][0]["status"] == "taken"
+
+
+def test_dose_unknown_and_unsupported_do_not_write(context, dose):
+    for value in ("당뇨약 삭제해줘", "어제 혈압약 먹었어", "혈압약 먹었어?", "혈압약 삭제하지 마",
+                  "혈압약 먹었는지 모르겠어", "혈압약 먹었어 기록 삭제해 줘", "혈압약과 감기약 삭제"):
+        assert not dose(value)["proposal_id"], value
+    result = send(context, "혈압약 먹었어", "guardian", requester_role="guardian", session_id=uuid4().hex)
+    assert not result.proposal_id
+
+
+def test_dose_profile_sync_and_custom_names(context, client, dose):
+    from app.models.elder_profile import ElderProfile
+    from app.schemas.parent import ParentCareInfoUpdateRequest
+    from app.services.parent_service import _sync_medication_schedule_rows, update_parent_care_info
+    before, = client.get("/medications").json()["items"]
+    with Session(context[0]) as db:
+        db.add(ElderProfile(id=uuid4().hex, user_id=context[1], medications="혈압약"))
+        db.commit()
+        update_parent_care_info(db, context[1], ParentCareInfoUpdateRequest(memo="메모"))
+        assert client.get("/medications").json()["items"] == [before]
+        _sync_medication_schedule_rows(db, context[1], [
+            {"name": "혈압약", "scheduled_times": ["08:00"]},
+            {"name": "테스트정", "scheduled_times": ["13:00"]},
+        ])
+        db.commit()
+    first, second = client.get("/medications").json()["items"]
+    assert first["id"] == before["id"]
+    assert dose("네", dose("테스트정 먹지 않았어요"))["executed_action"] == "mark_medication_missed"
+    assert [item["status"] for item in client.get("/medications").json()["items"]] == ["scheduled", "missed"]
+
+
+def test_dose_wrong_day_and_wrong_owner(context, client, dose):
+    from app.services.medication_actions import start_action, execute_action
+    with service.psycopg.connect(service.postgres_dsn(context[0]), row_factory=service.dict_row) as conn:
+        slots = start_action(conn, context[1], "mark_medication_taken", "혈압약 먹었어")
+    with Session(context[0]) as db, db.begin():
+        assert execute_action(db, context[1], {**slots, "action": "mark_medication_taken",
+                                              "date": "2000-01-01"})["blocked"]
+        assert execute_action(db, "different-owner", {**slots, "action": "delete_medication"})["blocked"]
+    assert client.get("/medications").json()["items"][0]["status"] == "scheduled"
