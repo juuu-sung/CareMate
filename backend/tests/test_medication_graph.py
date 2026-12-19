@@ -107,3 +107,23 @@ def test_period_only_clarification_and_stale_cancel():
     assert chat.reply("취소", proposal_version=before.proposal_version).awaiting_confirmation
     assert chat.reply("취소").intent == "general_support"
     assert not chat.saved
+
+
+@pytest.mark.parametrize("statement,action", [
+    ("혈압약 안 먹었어요", "mark_medication_missed"),
+    ("혈압약 먹지 못했어", "mark_medication_missed"),
+    ("오늘 아침 혈압약 미복약으로 기록해 줘", "mark_medication_missed"),
+    ("혈압약 복용 안 함", "mark_medication_missed"),
+    ("감기약 복용 완료", "mark_medication_taken"),
+    ("아침 약 먹었는지 알려줘", "lookup_medication"),
+    ("혈압약 먹었어?", "lookup_medication"),
+    ("내일 약 복용 완료", "unsupported"),
+    ("혈압약 시간 바꾸지 말고 삭제해줘", "unsupported"),
+    ("혈압약 2알 먹었어", "unsupported"),
+    ("혈압약 삭제하지 마", "unsupported"),
+    ("병원 예약 삭제해줘", None),
+    ("약속 시간 변경해줘", None),
+])
+def test_existing_dose_intent(statement, action):
+    from app.services.medication_actions import detect_action
+    assert detect_action(statement) == action

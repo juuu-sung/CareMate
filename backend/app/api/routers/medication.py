@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -14,6 +14,7 @@ from app.schemas.medication import (
     MedicationRecordResponse,
 )
 from app.services.medication_service import (
+    InvalidMedication,
     get_medication_analytics,
     list_medication_items,
     record_medication_status,
@@ -56,8 +57,8 @@ def record_medication(
     db: Session = Depends(get_db),
 ) -> MedicationRecordResponse:
     target_elder_user_id = require_elder_access(principal, payload.elder_user_id)
-    return MedicationRecordResponse(
-        **record_medication_status(
+    try:
+        result = record_medication_status(
             db,
             elder_user_id=target_elder_user_id,
             medication_id=payload.medication_id,
@@ -66,4 +67,6 @@ def record_medication(
             status=payload.status,
             source="mobile",
         )
-    )
+    except InvalidMedication as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return MedicationRecordResponse(**result)

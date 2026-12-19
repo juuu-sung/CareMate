@@ -243,17 +243,14 @@ def update_parent_care_info(
         raise ValueError("부모님 프로필을 찾을 수 없습니다.")
 
     elder_profile.address = payload.address or ""
-    elder_profile.medications = payload.medications or ""
+    if "medications" in payload.model_fields_set and (elder_profile.medications or "") != payload.medications:
+        elder_profile.medications = payload.medications
+        _sync_medication_schedule_rows(db, parent_user_id, _parse_plain_medication_text(payload.medications))
     elder_profile.diseases = payload.diseases or ""
     elder_profile.allergies = payload.allergies or ""
     elder_profile.hospital = payload.hospital or ""
     elder_profile.doctor_contact = payload.doctor_contact or ""
     elder_profile.memo = payload.memo or ""
-    _sync_medication_schedule_rows(
-        db,
-        parent_user_id,
-        _parse_plain_medication_text(payload.medications),
-    )
 
     db.commit()
     db.refresh(elder_profile)
@@ -1044,16 +1041,12 @@ def _sync_medication_schedule_rows(
 ) -> None:
     normalized_entries = _dedupe_medication_entries(entries)
 
-    db.execute(
-        text(
-            """
-            UPDATE medications
-            SET active = FALSE
-            WHERE senior_user_id = :senior_user_id
-            """
-        ),
-        {"senior_user_id": senior_user_id},
-    )
+    # Keep IDs of unchanged doses so today's log remains attached on profile edits.
+    previous = db.execute(text("""
+        UPDATE medications SET active = FALSE WHERE senior_user_id = :owner AND active
+        RETURNING id, name, to_char(scheduled_time, 'HH24:MI') AS clock
+    """), {"owner": senior_user_id}).mappings().all()
+    existing = {(row["name"], row["clock"]): row["id"] for row in previous}
 
     if not normalized_entries:
         return
@@ -1071,6 +1064,13 @@ def _sync_medication_schedule_rows(
         for scheduled_time in entry.get("scheduled_times") or _default_times_for_count(
             entry.get("times_per_day")
         ):
+            prior_id = existing.pop((entry["name"], scheduled_time), None)
+            if prior_id:
+                db.execute(text("""
+                    UPDATE medications SET active = TRUE, easy_name = :alias, dosage_note = :note
+                    WHERE id = :id
+                """), {"id": prior_id, "alias": easy_name or None, "note": dosage_note})
+                continue
             db.execute(
                 text(
                     """
@@ -1283,13 +1283,11 @@ async def update_parent_care_info_with_images(
             recognized_medication_entries,
             explicit_medication_entries,
         )
-        if medication_entries:
-            profile.medications = _format_medication_entries_summary(
-                medication_entries
-            )
-        else:
-            profile.medications = (medications or "").strip()
-        _sync_medication_schedule_rows(db, parent_user_id, medication_entries)
+        if (explicit_medication_entries or medication_document_summaries
+                or (medications or "").strip() != (profile.medications or "").strip()):
+            profile.medications = (_format_medication_entries_summary(medication_entries)
+                                   if medication_entries else (medications or "").strip())
+            _sync_medication_schedule_rows(db, parent_user_id, medication_entries)
 
         profile.diseases = merge_summaries(
             diseases,

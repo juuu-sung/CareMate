@@ -42,6 +42,10 @@ def check_migration(env, start):
             with engine.begin() as db:
                 db.execute(text("""INSERT INTO users (id, role, name, phone)
                     VALUES ('fixture', 'elder', '테스트', 'fixture')"""))
+                db.execute(text("""INSERT INTO medications (senior_user_id, name, scheduled_time)
+                    VALUES ('fixture', '혈압약', '08:00'), ('fixture', '혈압약', '19:00')"""))
+                db.execute(text("""INSERT INTO medication_logs (senior_user_id, medication_name, time_scope)
+                    VALUES ('fixture', '혈압약', '08:00'), ('fixture', '혈압약', '오늘')"""))
                 if start == GRAPH:
                     db.execute(text("""INSERT INTO schedule_graph_sessions
                         (session_id, owner_key, elder_user_id, requester_role, thread_id)
@@ -56,6 +60,14 @@ def check_migration(env, start):
             missing = EXPECTED_TABLES - set(inspect(db).get_table_names(schema="public"))
             if missing:
                 raise RuntimeError(f"Missing tables: {sorted(missing)}")
+            if start:
+                linked = db.execute(text("""
+                    SELECT l.time_scope, to_char(m.scheduled_time, 'HH24:MI')
+                    FROM medication_logs l LEFT JOIN medications m ON m.id = l.medication_id
+                    WHERE l.senior_user_id = 'fixture'
+                """)).all()
+                if set(linked) != {("08:00", "08:00"), ("오늘", None)}:
+                    raise RuntimeError("Incorrect legacy dose mapping")
             if start == GRAPH and db.scalar(text(
                 "SELECT session_id FROM schedule_graph_threads WHERE thread_id = 'thread'"
             )) != "session":
@@ -72,10 +84,10 @@ def check_migration(env, start):
 def check_results(report):
     cases = ElementTree.parse(report).findall(".//testcase")
     postgres = [case for case in cases if case.get("classname", "").split(".")[-1] == "test_schedule_graph_postgres"]
-    if len(cases) < 110 or len(postgres) < 14 or any(
+    if len(cases) < 129 or len(postgres) < 20 or any(
         case.find(tag) is not None for case in cases for tag in ("skipped", "error", "failure")
     ):
-        raise RuntimeError(f"Expected 110+ passes including 14+ PostgreSQL tests, no skips. "
+        raise RuntimeError(f"Expected 129+ passes including 20+ PostgreSQL tests, no skips. "
                            f"Collected {len(cases)} total, {len(postgres)} PostgreSQL.")
 
 

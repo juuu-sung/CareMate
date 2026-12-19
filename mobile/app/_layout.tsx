@@ -17,7 +17,7 @@ import {
   checkForNewGuardianLetter,
   primeGuardianLetterNotificationState,
 } from '../services/letterNotifications';
-import { addMedicationReminderResponseListener } from '../services/medicationReminders';
+import { addMedicationReminderResponseListener, changeMedicationReminderOwner, syncMedicationRemindersIfEnabled } from '../services/medicationReminders';
 import {
   addCarePushResponseListener,
   registerCurrentDeviceForPush,
@@ -143,6 +143,20 @@ export default function RootLayout() {
     });
   }, []);
 
+  const reminderOwner = authSession?.role === 'parent'
+    ? authSession.elderUserId || authSession.parentId : null;
+  useEffect(() => {
+    if (!isSessionHydrated) return;
+    void changeMedicationReminderOwner(reminderOwner).catch(() => console.warn('복약 알림 계정 확인 실패'));
+  }, [isSessionHydrated, reminderOwner]);
+
+  useEffect(() => {
+    if (isSessionHydrated && reminderOwner && appState === 'active') {
+      void syncMedicationRemindersIfEnabled({ elderUserId: reminderOwner })
+        .catch(() => console.warn('복약 알림 동기화 실패'));
+    }
+  }, [appState, isSessionHydrated, reminderOwner]);
+
   const revalidateStoredSession = useCallback(async () => {
     const storedSession = await loadAuthSession();
     applyAuthSession(storedSession);
@@ -157,7 +171,8 @@ export default function RootLayout() {
         return;
       }
 
-      const elderUserId = data.elderUserId || session.elderUserId || session.parentId;
+      const elderUserId = session.elderUserId || session.parentId;
+      if (!elderUserId || data.elderUserId !== elderUserId) return;
 
       router.push({
         pathname: '/elder-medication',

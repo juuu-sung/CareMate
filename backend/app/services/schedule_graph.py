@@ -14,6 +14,7 @@ from langgraph.types import interrupt
 
 from app.schemas.agent import AgentPlan, AgentSlots
 from app.services.agent_confirmation_service import build_missing_slot_question
+from app.services import medication_actions as doses
 from app.services.medication_graph import LIMIT, medication_result, medication_slots, prepare_medication
 from app.services.schedule_service import (
     SEOUL_TZ, extract_date_from_text, extract_time_from_text, extract_title_from_text,
@@ -91,6 +92,9 @@ def schedule_updates(value: str, current: dict, now: datetime) -> dict:
 def build_schedule_graph(checkpointer, execute: Callable, *, now=utc_now, ttl_minutes=15):
     def prepare(state: ScheduleState):
         slots = dict(state["slots"])
+        if state.get("action") in doses.ACTIONS:
+            expiry = (now() + timedelta(minutes=ttl_minutes)).isoformat()
+            return doses.prepare_action(state["action"], slots, state["proposal_version"] + 1, expiry)
         if state.get("action") == "create_medication":
             expiry = (now() + timedelta(minutes=ttl_minutes)).isoformat()
             return prepare_medication(slots, state["proposal_version"] + 1, expiry)
@@ -139,7 +143,21 @@ def build_schedule_graph(checkpointer, execute: Callable, *, now=utc_now, ttl_mi
         value = reply["text"].strip()
         if now() >= datetime.fromisoformat(state["expires_at"]):
             return {"phase": "expired", "question": "확인 시간이 지나 이번 요청은 종료했어요. 일정을 다시 말씀해 주세요."}
-        if state.get("action") == "create_medication":
+        action = state.get("action")
+        if action in doses.ACTIONS:
+            if (reply.get("proposal_id") != state["proposal_id"] or
+                    reply.get("proposal_version") != state["proposal_version"]):
+                return {"question": doses.prepare_action(action, state["slots"], state["proposal_version"],
+                                                          state["expires_at"])["question"]}
+            if is_schedule_cancel(value):
+                return {"phase": "cancelled", "question": "취소했어요. 일정과 복약 기록은 그대로예요."}
+            if is_schedule_approval(value) and "?" not in value and "등록" not in value:
+                return {"phase": "approved"} if state["phase"] == "confirming" else {}
+            slots = doses.edit_action(action, state["slots"], value)
+            if slots is None:
+                return {"phase": "cancelled", "question": "처리하지 않았어요. 약 이름과 요청을 다시 말씀해 주세요."}
+            return {"slots": slots, "phase": "editing"} if slots != state["slots"] else {}
+        if action == "create_medication":
             if (reply.get("proposal_id") != state["proposal_id"] or
                     reply.get("proposal_version") != state["proposal_version"]):
                 return {"question": "최신 내용을 다시 확인해 주세요. " + prepare_medication(
@@ -180,6 +198,10 @@ def build_schedule_graph(checkpointer, execute: Callable, *, now=utc_now, ttl_mi
             return {"phase": "expired", "question": "확인 시간이 지나 이번 요청은 종료했어요. 일정을 다시 말씀해 주세요."}
         if state.get("action") == "create_medication":
             return medication_result(state["proposal"], result)
+        if state.get("action") in doses.ACTIONS:
+            if result.get("blocked"):
+                return {"phase": "duplicate", "question": result["blocked"]}
+            return {"phase": "completed", "question": result["message"]}
         return {"phase": "completed", "result": result,
                 "question": f"{state['proposal']['date']} {state['proposal']['time'][:5]}에 {state['proposal']['title']} 일정으로 등록했어요."}
 
@@ -203,7 +225,7 @@ def build_schedule_graph(checkpointer, execute: Callable, *, now=utc_now, ttl_mi
 def state_to_plan(state: dict) -> AgentPlan:
     active = state["phase"] in {"clarifying", "confirming"}
     action = state.get("action", "create_schedule")
-    medication = action == "create_medication" and (active or state["phase"] in {"completed", "duplicate"})
+    medication = (action in doses.ACTIONS or action == "create_medication") and (active or state["phase"] in {"completed", "duplicate"})
     return AgentPlan(
         action=action, intent="medication_lookup" if medication else "general_support",
         slots=AgentSlots(**state["slots"]),

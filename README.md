@@ -224,7 +224,7 @@ DATABASE_URL=postgresql+psycopg://caremate:caremate@localhost:5433/caremate \
   python -m uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
 ```
 
-기존 DB는 인증과 일정 브랜치의 마이그레이션이 합쳐지는 `0017_privacy`까지 적용해야 합니다. [LangGraph 설정](docs/architecture/langgraph-schedule-agent.md)과 [만료 데이터 정리 작업](docs/architecture/privacy.md)은 별도로 활성화합니다.
+기존 DB는 복약 기록과 일정을 ID로 연결하는 `0018_medication_doses`까지 마이그레이션해야 합니다. [LangGraph 설정](docs/architecture/langgraph-schedule-agent.md)과 [만료 데이터 정리 작업](docs/architecture/privacy.md)은 별도로 활성화합니다.
 
 서버가 실행되면 `http://localhost:8001/docs`에서 API 문서를 확인할 수 있습니다. 위 명령은 로컬 개발용입니다.
 
@@ -294,6 +294,7 @@ EXPO_PUBLIC_API_BASE_URL=http://<YOUR_MAC_IP>:8001/api/v1
 - [x] 시니어·보호자 역할별 모바일 흐름
 - [x] 음성 에이전트의 재확인·도구 실행 구조
 - [x] 복약·일정·편지·위치·안전구역 연결
+- [x] [LangGraph 복약 관리](docs/architecture/langgraph-schedule-agent.md#등록한-복약-일정과-오늘의-기록)와 기기 내 정시 알림·재알림 구현
 - [x] 푸시 알림·Siri Shortcut·홈/잠금 화면 위젯
 - [x] Whisper LoRA 학습·평가와 XLS-R·KoELECTRA 추론 연동
 - [x] 부모님·보호자 비밀번호 로그인과 민감 API 접근 권한 검증
