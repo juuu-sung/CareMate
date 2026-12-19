@@ -637,7 +637,7 @@ def _build_effective_agent_plan(
             ),
         )
         if graph_plan is not None:
-            if graph_plan.action != "create_schedule":
+            if not graph_plan.proposal_id and graph_plan.action != "create_schedule":
                 _persist_agent_plan_session(db, session_id, mode, graph_plan)
             return graph_plan
 

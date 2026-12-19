@@ -72,10 +72,10 @@ def check_migration(env, start):
 def check_results(report):
     cases = ElementTree.parse(report).findall(".//testcase")
     postgres = [case for case in cases if case.get("classname", "").split(".")[-1] == "test_schedule_graph_postgres"]
-    if len(cases) < 85 or len(postgres) < 10 or any(
+    if len(cases) < 110 or len(postgres) < 14 or any(
         case.find(tag) is not None for case in cases for tag in ("skipped", "error", "failure")
     ):
-        raise RuntimeError(f"Expected 85+ passes including 10+ PostgreSQL tests, no skips. "
+        raise RuntimeError(f"Expected 110+ passes including 14+ PostgreSQL tests, no skips. "
                            f"Collected {len(cases)} total, {len(postgres)} PostgreSQL.")
 
 
@@ -106,7 +106,8 @@ def main():
                        LLM_PROVIDER="stub", STT_PROVIDER="stub", TTS_PROVIDER="stub",
                        OPENAI_API_KEY="", GEMINI_API_KEY="", STT_API_KEY="", TTS_API_KEY="",
                        MAP_API_KEY="", PUBLIC_DATA_API_KEY="", LANGGRAPH_SCHEDULE_ENABLED="false",
-                       LANGGRAPH_SCHEDULE_ACCEPT_NEW="true", PYTEST_ADDOPTS="")
+                       LANGGRAPH_SCHEDULE_ACCEPT_NEW="true", LANGGRAPH_MEDICATION_ENABLED="false",
+                       PYTEST_ADDOPTS="")
             check_migration(env, start)
             if start is None:
                 module(env, "scripts.setup_schedule_graph")

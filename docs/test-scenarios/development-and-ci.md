@@ -37,7 +37,7 @@ python -m scripts.verify_backend
 
 세 DB가 각각 Alembic의 단일 최신 리비전까지 올라가고 필수 테이블이 만들어져야 합니다. 현재 두 이력은 `0016_merge_schedule_auth`에서 합쳐지며 최신 리비전은 `0017_privacy`입니다. 테스트는 임시 메모리 파일시스템에 데이터를 쓰고 성공하거나 오류로 종료될 때 해당 프로젝트를 정리합니다. 강제 종료로 컨테이너가 남으면 `docker compose ls`와 실행 로그의 `caremate-ci-…` 이름을 대조하세요.
 
-**전체 통과 기준**은 백엔드 85개 이상 통과, 그중 PostgreSQL 일정 테스트 10개 이상 통과, 실패·오류·건너뜀 0개입니다. 테스트 명칭이나 분류를 변경할 때는 [검증 스크립트](../../backend/scripts/verify_backend.py)의 결과 검사도 확인하세요.
+**전체 통과 기준**은 백엔드 110개 이상 통과, 그중 PostgreSQL 일정·복약 테스트 14개 이상 통과, 실패·오류·건너뜀 0개입니다. 테스트 명칭이나 분류를 변경할 때는 [검증 스크립트](../../backend/scripts/verify_backend.py)의 결과 검사도 확인하세요.
 
 ### Docker 없이 빠르게 확인하기
 
@@ -49,7 +49,7 @@ python -m alembic heads
 python -m alembic upgrade head --sql
 ```
 
-첫 명령은 일반 테스트 75개만 실행합니다. 나머지 명령은 리비전과 SQL 생성을 점검합니다. 실제 PostgreSQL에서의 제약조건, 동시 승인, 장애 후 복구와 푸시 재시도는 전체 검증에서 확인하세요. 일반 `pytest` 실행 시 전용 DB 주소가 없으면 PostgreSQL 테스트는 건너뜁니다.
+첫 명령은 일반 테스트 96개만 실행합니다. 나머지 명령은 리비전과 SQL 생성을 점검합니다. 실제 PostgreSQL에서의 제약조건, 동시 승인, 장애 후 복구와 푸시 재시도는 전체 검증에서 확인하세요. 일반 `pytest` 실행 시 전용 DB 주소가 없으면 PostgreSQL 테스트는 건너뜁니다.
 
 음성 모델을 포함한 개발 서버에는 `python -m pip install -r requirements.txt`도 필요합니다. [개발 DB와 서버 실행 방법](../../backend/README.md)을 따르세요. 테스트용 설정은 개발 서버의 LangGraph 기능을 활성화하지 않습니다.
 

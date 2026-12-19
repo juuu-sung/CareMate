@@ -225,3 +225,88 @@ def test_speech_api_resume_reuses_original_transcript(context, client, monkeypat
     mismatch = client.post("/chat/speech", data=approval, files={"audio_file": ("different.m4a", b"different", "audio/m4a")})
     assert mismatch.status_code == 400
     assert count_schedules(context) == 1
+
+
+def test_medication_text_api_replays_exact_approval_without_calendar_event(context, client, monkeypatch):
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", True)
+    def turn(value, request, prior=None):
+        data = {"text": value, "session_id": context[2], "client_message_id": request}
+        if prior:
+            data.update(proposal_id=prior["proposal_id"], proposal_version=prior["proposal_version"])
+        response = client.post("/chat/message", json=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    initial = turn("혈압약 매일 아침에 먹는 거 등록해 줘", "start")
+    assert initial["missing_slots"] == ["time"] and initial["proposal_id"]
+    draft = turn("8시", "time", initial)
+    assert draft["awaiting_confirmation"] and "08:00" in draft["clarification_question"]
+    edit = turn("저녁 7시로 변경해줘", "edit", draft)
+    assert edit["proposal_version"] > draft["proposal_version"]
+    assert turn("네", "old", draft)["awaiting_confirmation"]
+    with context[0].connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM medications WHERE senior_user_id=:u"), {"u": context[1]}) == 0
+    for _ in range(2):
+        assert turn("네", "approve", edit)["executed_action"] == "create_medication"
+    with context[0].connect() as db:
+        assert db.execute(text("""SELECT name, to_char(scheduled_time,'HH24:MI'), dosage_note, repeat_daily
+            FROM medications WHERE senior_user_id=:u"""), {"u": context[1]}).all() == [("혈압약", "19:00", None, True)]
+        for table in ("schedule_graph_outbox", "medication_logs"):
+            column = "elder_user_id" if table == "schedule_graph_outbox" else "senior_user_id"
+            assert db.scalar(text(f"SELECT count(*) FROM {table} WHERE {column}=:u"), {"u": context[1]}) == 0
+    assert count_schedules(context) == 0
+
+
+def test_medication_confirmations_across_sessions_preserve_existing_record(context, monkeypatch):
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", True)
+    def make_plan():
+        return AgentPlan(action="create_medication", intent="medication_lookup")
+    def register(i):
+        other = (*context[:2], context[2] + str(i))
+        draft = send(other, "혈압약 매일 오전 8시 등록해줘", "start", make_plan=make_plan)
+        return send(other, "네", "approve", draft, make_plan=make_plan)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        plans = list(pool.map(register, range(2)))
+    assert sorted(p.executed_action for p in plans) == ["create_medication", "general_support"]
+    with context[0].begin() as db:
+        assert db.execute(text("""UPDATE medications SET active=false, dosage_note='keep'
+                                  WHERE senior_user_id=:u"""), {"u": context[1]}).rowcount == 1
+    assert register(3).executed_action == "general_support"
+    with context[0].connect() as db:
+        assert db.execute(text("SELECT active, dosage_note FROM medications WHERE senior_user_id=:u"),
+                          {"u": context[1]}).all() == [(False, "keep")]
+
+
+def test_medication_speech_reuses_transcript_and_recovers_after_commit(context, client, monkeypatch):
+    from app.services import llm_service
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", True)
+    transcript = iter(["매일 저녁 8시 혈압약 등록해줘", "네"])
+    monkeypatch.setattr(llm_service, "_build_transcript", lambda **kwargs: next(transcript))
+
+    def speech(key, prior=None):
+        data = {"session_id": context[2], "client_message_id": key, "audio_duration_ms": "3000"}
+        if prior:
+            data.update(proposal_id=prior["proposal_id"], proposal_version=prior["proposal_version"])
+        response = client.post("/chat/speech", data=data, files={"audio_file": ("clip.m4a", key.encode(), "audio/m4a")})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    draft = speech("start")
+    assert "20:00" in draft["clarification_question"]
+    original = service.execute_schedule_once
+    def crash(*args):
+        original(*args)
+        raise RuntimeError("lost medication response")
+    monkeypatch.setattr(service, "execute_schedule_once", crash)
+    with pytest.raises(RuntimeError, match="lost medication response"):
+        speech("approve", draft)
+    monkeypatch.setattr(service, "execute_schedule_once", original)
+    assert speech("approve", draft)["executed_action"] == "create_medication"
+    with context[0].connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM medications WHERE senior_user_id=:u"), {"u": context[1]}) == 1
+
+
+def test_medication_pilot_off_preserves_legacy_plan(context, monkeypatch):
+    monkeypatch.setattr(settings, "LANGGRAPH_MEDICATION_ENABLED", False)
+    plan = AgentPlan(action="create_medication", intent="medication_lookup", pending_action="create_medication")
+    assert send(context, "혈압약 등록", "start", make_plan=lambda: plan) == plan

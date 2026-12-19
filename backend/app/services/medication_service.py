@@ -244,7 +244,10 @@ def create_medication_from_slots(
     db: Session,
     slots: AgentSlots,
     elder_user_id: str | None = None,
-) -> dict[str, str | None]:
+    *,
+    commit: bool = True,
+    preserve_existing: bool = False,
+) -> dict:
     senior_id = elder_user_id or _get_primary_senior_id(db)
     if not senior_id:
         raise ValueError("elder_user_id가 없어 복약을 저장할 수 없습니다.")
@@ -258,14 +261,18 @@ def create_medication_from_slots(
         raise ValueError("등록할 복약 시간이 필요합니다.")
 
     dosage_note = _build_agent_dosage_note(slots.raw_text or slots.content)
+    # Different chat sessions may confirm the same daily reminder concurrently.
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+               {"key": f"medication:{senior_id}:{medication_name}:{scheduled_time}"})
     existing = db.execute(
         text(
             """
-            SELECT id
+            SELECT id, active, repeat_daily
             FROM medications
             WHERE senior_user_id = :senior_user_id
               AND name = :name
               AND scheduled_time = CAST(:scheduled_time AS TIME)
+            ORDER BY active DESC, repeat_daily DESC, id
             LIMIT 1
             """
         ),
@@ -275,6 +282,12 @@ def create_medication_from_slots(
             "scheduled_time": scheduled_time,
         },
     ).mappings().first()
+
+    if existing and preserve_existing:
+        result = {"existing": True, "daily": existing["active"] and existing["repeat_daily"]}
+        if commit:
+            db.commit()
+        return result
 
     if existing:
         row = db.execute(
@@ -330,7 +343,8 @@ def create_medication_from_slots(
             },
         ).mappings().one()
 
-    db.commit()
+    if commit:
+        db.commit()
 
     return {
         "id": row["id"],
