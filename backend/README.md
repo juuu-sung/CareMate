@@ -19,6 +19,10 @@ FastAPI 기반 서버 골격입니다.
 [동의 항목, 보존 기간, 회원 탈퇴와 정리 작업](../docs/architecture/privacy.md)을 확인하세요.
 `python -m scripts.maintenance`는 삭제 대상 건수를 확인한 뒤 롤백합니다. 실제 삭제는 `--apply`를 지정한 경우에만 커밋합니다.
 
+## 테스트
+
+Python 3.11 가상환경에서 `python -m pip install -r requirements-test.txt` 후 `python -m scripts.verify_backend`를 실행하세요. Docker에서 PostgreSQL 16을 일시적으로 실행하며 개발 DB 주소는 필요하지 않습니다. [전체 검증 기준과 빠른 테스트](../docs/test-scenarios/development-and-ci.md)를 참고하세요.
+
 ## Verified Install Versions
 
 팀원이 같은 백엔드 환경으로 받으려면 아래 기준으로 설치합니다.

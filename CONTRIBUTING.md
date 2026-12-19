@@ -36,13 +36,17 @@ CareMate는 노인 돌봄 시나리오를 다루기 때문에 기능 추가보�
 - [ ] UI 변경 시 고령층 친화성 확인
 - [ ] 민감 정보나 실제 키가 커밋되지 않음
 
+## PR 전 검증
+
+[개발 및 자동 테스트](docs/test-scenarios/development-and-ci.md)에 따라 백엔드와 모바일을 검증합니다. 백엔드는 전용 PostgreSQL에서 세 가지 마이그레이션 경로와 전체 테스트를 실행합니다.
+
 ## 로컬 실행
 
 ### 앱
 
 ```bash
 cd mobile
-npm install
+npm ci --legacy-peer-deps
 npx expo start
 ```
 
