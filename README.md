@@ -198,7 +198,7 @@ CareMate/
 ### Prerequisites
 
 - Node.js `22.13+` (22.x 기준)
-- npm `11+`
+- npm `10.9.x` (Node 22 검증 기준)
 - Python `3.11`
 - Docker & Docker Compose
 - iOS 실행 시 Xcode, CocoaPods, 개발자 서명
@@ -255,7 +255,7 @@ CAREMATE_STT_URL=http://127.0.0.1:8002/stt
 ```bash
 cd mobile
 cp .env.example .env
-npm ci
+npm ci --legacy-peer-deps
 
 cd ios
 pod install
@@ -283,6 +283,7 @@ EXPO_PUBLIC_API_BASE_URL=http://<YOUR_MAC_IP>:8001/api/v1
 | [Database Schema](docs/architecture/database-schema.md) | PostgreSQL 스키마와 관계 |
 | [LangGraph 일정 에이전트](docs/architecture/langgraph-schedule-agent.md) | 일정 제안·재확인·재시도 및 활성화 방법 |
 | [개인정보 관리](docs/architecture/privacy.md) | 동의·철회, 접근 기록, 계정 삭제와 정리 작업 |
+| [개발 환경 및 CI](docs/test-scenarios/development-and-ci.md) | 전용 PostgreSQL, 마이그레이션과 모바일 자동 검증 |
 | [Voice Agent E2E](docs/test-scenarios/voice-agent-e2e.md) | 음성 에이전트 핵심 테스트 시나리오 |
 | [Development Checklist](docs/project-management/development-checklist.md) | 팀 개발·검증 체크리스트 |
 | [Contributing Guide](CONTRIBUTING.md) | 로컬 개발 환경과 협업 규칙 |

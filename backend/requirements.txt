@@ -1,16 +1,7 @@
-fastapi==0.115.0
-uvicorn[standard]==0.30.6
-pydantic-settings==2.5.2
-sqlalchemy==2.0.36
-alembic==1.14.0
-psycopg[binary]==3.2.3
-python-multipart==0.0.24
-langgraph==1.2.16
-langgraph-checkpoint-postgres==3.2.0
+-r requirements-core.txt
 
-# WAV AI 모델 (없으면 모델 기능만 비활성화)
+# Optional WAV model inference
 torch
 transformers
 soundfile
 scipy
-numpy

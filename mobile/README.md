@@ -14,32 +14,11 @@ Expo Router 기반 모바일 앱 골격입니다.
 - `services`: API 호출 계층
 - `types`: 공통 타입
 
-## Verified Install Versions
+## 설치 및 검증
 
-팀원이 같은 모바일 환경으로 받으려면 아래 기준으로 설치합니다.
-
-- Node.js `20.19.5`
-- npm `11.7.0`
-- 설치 명령: `npm ci`
-- 기준 파일: `package-lock.json`
-
-직접 사용하는 주요 패키지 버전:
-
-- `expo` `55.0.0`
-- `expo-router` `55.0.12`
-- `expo-audio` `55.0.13`
-- `expo-constants` `55.0.14`
-- `expo-dev-client` `55.0.27`
-- `expo-linking` `55.0.13`
-- `expo-location` `55.1.8`
-- `expo-speech-recognition` `3.1.2`
-- `expo-widgets` `55.0.13`
-- `@expo/ui` `55.0.11`
-- `react` `19.2.0`
-- `react-native` `0.83.4`
-- `react-native-maps` `1.27.2`
-- `react-native-safe-area-context` `5.6.0`
-- `react-native-screens` `4.23.0`
+- Node.js 22.13 이상인 22.x와 npm 10.9.x를 사용합니다.
+- [잠금 파일](package-lock.json)로 패키지 버전을 고정합니다. Expo SDK 56, React Native 0.85.3, React 19.2.3 조합입니다.
+- [모바일 테스트와 타입 검사](../docs/test-scenarios/development-and-ci.md)를 참고하세요.
 
 ## Team Setup Checklist
 
@@ -48,7 +27,7 @@ Expo Router 기반 모바일 앱 골격입니다.
 
 ```bash
 cp .env.example .env
-npm ci
+npm ci --legacy-peer-deps
 cd ios
 pod install
 cd ..
@@ -58,7 +37,7 @@ cd ..
 
 - `Expo Go`로는 실행되지 않습니다.
 - iOS 네이티브 구성이 포함되어 있어서 `pod install`이 필요합니다.
-- `postinstall`에서 `patch-react-native-ios-encoding.js`가 자동으로 실행되므로 별도 스크립트 실행은 필요 없습니다.
+- `postinstall`에서 `patch-package`가 [네이티브 패치](patches)를 자동으로 적용합니다.
 - `.env`의 `EXPO_PUBLIC_API_BASE_URL`은 실기기 테스트 시 `localhost`가 아니라 백엔드가 떠 있는 Mac의 LAN IP여야 합니다.
 
 ## Development Build
@@ -69,7 +48,7 @@ cd ..
 
 ```bash
 cp .env.example .env
-npm ci
+npm ci --legacy-peer-deps
 cd ios
 pod install
 cd ..
@@ -201,7 +180,7 @@ npx expo run:ios --device
 
 ```bash
 cp .env.example .env
-npm ci
+npm ci --legacy-peer-deps
 ```
 
 `.env`:

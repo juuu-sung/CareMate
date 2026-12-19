@@ -115,23 +115,15 @@ python -m scripts.deliver_schedule_notifications
 
 ## 검증
 
-별도의 PostgreSQL 테스트 DB에 전체 마이그레이션과 checkpoint 초기화를 적용하고 검증한다. 테스트 DB 이름은 실수 방지를 위해 `_test`로 끝나야 한다.
+[개발 및 자동 테스트](../test-scenarios/development-and-ci.md)에 따라 전용 PostgreSQL 16을 띄우고 전체 테스트를 실행합니다.
 
 ```bash
-# backend 디렉터리
-pip install -r requirements-test.txt
-pytest tests/test_schedule_graph.py -q
-# 새 테스트 DB를 준비한 뒤 그 DB에만 적용
-test -n "$CAREMATE_TEST_DATABASE_URL" && \
-  DATABASE_URL="$CAREMATE_TEST_DATABASE_URL" alembic upgrade head
-pytest -q
-
-# mobile 디렉터리
-node --test tests/chatConversation.test.cjs
-npx tsc --noEmit
+# backend 디렉터리, Python 3.11 가상환경
+python -m pip install -r requirements-test.txt
+python -m scripts.verify_backend
 ```
 
-`CAREMATE_TEST_DATABASE_URL`이 없으면 실제 DB 테스트는 명시적으로 skip된다. 테스트는 UUID로 구분된 테스트 사용자와 기록을 남기므로 전용 DB에서 실행한다.
+이 명령은 테스트 DB를 만들고 마이그레이션과 체크포인트 초기화를 수행한 뒤 테스트 종료 시 DB를 정리합니다. 일반 `pytest`는 `CAREMATE_TEST_DATABASE_URL`이 없으면 PostgreSQL 테스트를 건너뜁니다. 수동으로 테스트할 경우에는 이름이 `_test`로 끝나는 별도 DB만 사용하세요. 테스트가 생성한 사용자는 수동 실행 후 DB에 남습니다.
 
 검증 범위: 누락 정보 질문, 수정 후 재확인, 취소, 오래된 승인 거절, 만료, 그래프 재구성 후 재개, DB 커밋 전·후 장애 복구, 응답 기록 유실, 동시 승인, 푸시 실패 재시도, 텍스트/음성 API, 녹음 재전송, 앱 저장소 복원과 중복 탭 방지.
 
